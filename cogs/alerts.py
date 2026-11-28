@@ -600,7 +600,7 @@ class Alerts(commands.Cog):
             embed = embeds.warning(
                 "No Qualifying Counters",
                 header + "No member is in range with a free offensive slot and activity in the last "
-                "7 days. MA needs to find a counter manually.",
+                "48 hours. MA needs to find a counter manually.",
             )
             content = ping
         elif not reached:

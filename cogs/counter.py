@@ -1,7 +1,7 @@
 """
 /counter nation — lists Evergreen members eligible to counter-attack a
 given enemy nation: in the enemy's defensive range from their own
-score, with a free offensive slot, and active within 7 days. Shown for
+score, with a free offensive slot, and active within 48 hours. Shown for
 everyone who qualifies, strongest first, regardless of whether their
 military beats the enemy's, that stricter check is reserved for the
 automatic DM trigger in alerts.py, not this manual lookup command.
@@ -40,6 +40,22 @@ def is_inactive(last_active_iso: str | None, days: int = INACTIVITY_CUTOFF_DAYS)
     try:
         last = datetime.fromisoformat(last_active_iso.replace("Z", "+00:00"))
         return (datetime.now(timezone.utc) - last).days >= days
+    except Exception:
+        return False
+
+
+COUNTER_MAX_INACTIVE_HOURS = 48  # members idle this long or more are never asked to counter
+
+
+def is_inactive_hours(last_active_iso: str | None, hours: float) -> bool:
+    """True if the nation has been idle for `hours` or more. Unknown activity = not inactive."""
+    if not last_active_iso:
+        return False
+    try:
+        last = datetime.fromisoformat(last_active_iso.replace("Z", "+00:00"))
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - last).total_seconds() >= hours * 3600
     except Exception:
         return False
 
@@ -88,7 +104,7 @@ def list_candidates(candidate: dict, enemy: dict) -> bool:
         return False
     if free_offensive_slots(candidate) <= 0:
         return False
-    if is_inactive(candidate.get("last_active")):
+    if is_inactive_hours(candidate.get("last_active"), COUNTER_MAX_INACTIVE_HOURS):
         return False
     return True
 
