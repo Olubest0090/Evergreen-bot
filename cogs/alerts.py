@@ -41,6 +41,23 @@ def is_inactive(last_active_iso: str | None, days: int = 7) -> bool:
         return False
 
 
+COUNTER_SKIP_DEFENDER_INACTIVE_HOURS = 48  # no counter DMs if the defender has been idle this long
+
+
+def is_inactive_hours(last_active_iso: str | None, hours: float) -> bool:
+    """True if the nation has been idle for `hours` or more. Missing or unreadable
+    data counts as active, so a counter request is never skipped by mistake."""
+    if not last_active_iso:
+        return False
+    try:
+        last = datetime.fromisoformat(last_active_iso.replace("Z", "+00:00"))
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - last).total_seconds() >= hours * 3600
+    except Exception:
+        return False
+
+
 class Alerts(commands.Cog):
     async def _get_channel(self, channel_id):
         """Cache lookup first, falls back to a direct API fetch. The
@@ -391,7 +408,15 @@ class Alerts(commands.Cog):
             # A counter-attack is already being fought by one of our members, so
             # asking more members to counter it would be an error: no DMs.
             if config.get("auto_counter_enabled", True) and not is_counter:
-                await self._dispatch_counter_requests(guild_id, config, war)
+                defender_last_active = (war.get("defender") or {}).get("last_active")
+                if is_inactive_hours(defender_last_active, COUNTER_SKIP_DEFENDER_INACTIVE_HOURS):
+                    # Nobody is around to defend: asking members to counter is pointless.
+                    print(
+                        f"[alerts] war {war_id}: defender idle "
+                        f"{COUNTER_SKIP_DEFENDER_INACTIVE_HOURS}h+, counter DMs skipped"
+                    )
+                else:
+                    await self._dispatch_counter_requests(guild_id, config, war)
 
         elif side == "offense":
             if await database.is_war_alerted(guild_id, war_id, "alerted_offensive"):
