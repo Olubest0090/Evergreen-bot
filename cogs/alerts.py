@@ -11,7 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from utils import counter_dm_db, database, embeds
+from utils import counter_dm_db, database, embeds, watched_db
 from cogs.counter import COUNTER_MAX_INACTIVE_HOURS, qualifies, military_total, rank_counter_candidates
 from utils.formatting import format_duration, military_line, nation_block
 from utils.spy_suspects import find_possible_spy_suspects
@@ -270,6 +270,98 @@ class Alerts(commands.Cog):
         make = embeds.warning if (failed or problems) else embeds.success
         await interaction.followup.send(embed=make("Counter Request Cancelled", body))
 
+    @alerts_group.command(
+        name="addalliance",
+        description="Also watch another alliance (offshore, extension, training) for war and spy alerts",
+    )
+    @app_commands.describe(alliance_id="Politics & War alliance ID to add to this server's alerts")
+    async def add_alliance(self, interaction: discord.Interaction, alliance_id: int):
+        await interaction.response.defer()
+        guild_id = interaction.guild_id
+        config = await database.get_alerts_config(guild_id) or {}
+        primary_id = config.get("alliance_id")
+        if not primary_id:
+            await interaction.followup.send(
+                embed=embeds.error("No Alliance Set", "Set the main alliance first with /alerts alliance.")
+            )
+            return
+        if int(alliance_id) == int(primary_id):
+            await interaction.followup.send(
+                embed=embeds.error("Already Watched", "That is this server's main alliance.")
+            )
+            return
+        try:
+            watched = await watched_db.list_watched(guild_id)
+        except Exception as e:
+            await interaction.followup.send(embed=embeds.error("Could Not Read List", str(e)[:400]))
+            return
+        if any(w["alliance_id"] == int(alliance_id) for w in watched):
+            await interaction.followup.send(
+                embed=embeds.error("Already Watched", f"Alliance `{alliance_id}` is already on the watch list.")
+            )
+            return
+        if len(watched) >= watched_db.MAX_WATCHED:
+            await interaction.followup.send(
+                embed=embeds.error(
+                    "Watch List Full",
+                    f"You can watch up to {watched_db.MAX_WATCHED} extra alliances. "
+                    "Remove one first with /alerts removealliance.",
+                )
+            )
+            return
+        try:
+            alliance = await self.bot.pw_client.get_alliance_by_id_or_name(str(alliance_id))
+        except Exception:
+            alliance = None
+        if not alliance:
+            await interaction.followup.send(
+                embed=embeds.error("Alliance Not Found", f"No alliance with ID `{alliance_id}`.")
+            )
+            return
+        name = alliance.get("name")
+        try:
+            await watched_db.add_watched(guild_id, int(alliance_id), name)
+        except Exception as e:
+            await interaction.followup.send(embed=embeds.error("Could Not Save", str(e)[:400]))
+            return
+        await interaction.followup.send(
+            embed=embeds.success(
+                "Alliance Added",
+                f"Now also watching **{name}** (`{alliance_id}`). Its members' wars and spy losses will "
+                f"alert in the same channels. Takes effect on the next check (within about 90 seconds).\n"
+                f"Stop with `/alerts removealliance alliance_id:{alliance_id}`.",
+            )
+        )
+
+    @alerts_group.command(
+        name="removealliance",
+        description="Stop watching an alliance added with /alerts addalliance",
+    )
+    @app_commands.describe(alliance_id="Politics & War alliance ID to stop watching")
+    async def remove_alliance(self, interaction: discord.Interaction, alliance_id: int):
+        await interaction.response.defer()
+        try:
+            removed = await watched_db.remove_watched(interaction.guild_id, int(alliance_id))
+            remaining = await watched_db.list_watched(interaction.guild_id)
+        except Exception as e:
+            await interaction.followup.send(embed=embeds.error("Could Not Update", str(e)[:400]))
+            return
+        if not removed:
+            text = f"Alliance `{alliance_id}` is not on the watch list."
+            if remaining:
+                text += "\n\n**Currently watching:**\n" + "\n".join(
+                    f"- {w.get('alliance_name') or 'Unknown'} (`{w['alliance_id']}`)" for w in remaining
+                )
+            await interaction.followup.send(embed=embeds.error("Not Watched", text))
+            return
+        await interaction.followup.send(
+            embed=embeds.success(
+                "Alliance Removed",
+                f"No longer watching alliance `{alliance_id}`. Wars already alerted stay posted; "
+                "no new alerts will come from it.",
+            )
+        )
+
     @alerts_group.command(name="list", description="Show current alert configuration")
     async def list_config(self, interaction: discord.Interaction):
         config = await database.get_alerts_config(interaction.guild_id)
@@ -291,6 +383,13 @@ class Alerts(commands.Cog):
             f" · skip attacked members idle: "
             f"{str(counter_idle_hours(config)) + 'h+' if counter_idle_hours(config) else 'never'}",
         ]
+        try:
+            watched = await watched_db.list_watched(interaction.guild_id)
+        except Exception:
+            watched = []
+        if watched:
+            names = ", ".join(f"{w.get('alliance_name') or 'Unknown'} (`{w['alliance_id']}`)" for w in watched)
+            lines.append(f"**Also watching:** {names}")
         await interaction.response.send_message(
             embed=embeds.info("Alert Configuration", "\n".join(lines))
         )
@@ -366,6 +465,15 @@ class Alerts(commands.Cog):
         if config.get("include_allied_alliances"):
             ally_rows = await database.list_coalitions(guild_id, "ALLIES")
             alliance_ids += [r["alliance_id"] for r in ally_rows if r["alliance_id"] != primary_alliance_id]
+
+        # Extra alliances this server watches (offshore, extension, training...),
+        # added with /alerts addalliance. They are not allies, so they have their own list.
+        try:
+            for row in await watched_db.list_watched(guild_id):
+                if row["alliance_id"] not in alliance_ids:
+                    alliance_ids.append(row["alliance_id"])
+        except Exception as e:
+            print(f"[alerts] could not load watched alliances for guild {guild_id}: {e}")
 
         members = []
         wars_by_id: dict[int, dict] = {}
