@@ -1,7 +1,7 @@
 """
 /counter nation — lists Evergreen members eligible to counter-attack a
 given enemy nation: in the enemy's defensive range from their own
-score, with a free offensive slot, and active within 48 hours. Shown for
+score, with a free offensive slot, and active within 72 hours. Shown for
 everyone who qualifies, strongest first, regardless of whether their
 military beats the enemy's, that stricter check is reserved for the
 automatic DM trigger in alerts.py, not this manual lookup command.
@@ -44,7 +44,7 @@ def is_inactive(last_active_iso: str | None, days: int = INACTIVITY_CUTOFF_DAYS)
         return False
 
 
-COUNTER_MAX_INACTIVE_HOURS = 48  # members idle this long or more are never asked to counter
+COUNTER_MAX_INACTIVE_HOURS = 72  # members idle this long or more are never asked to counter
 
 
 def is_inactive_hours(last_active_iso: str | None, hours: float) -> bool:

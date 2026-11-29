@@ -1,6 +1,6 @@
 """Run from the repo root AFTER applying the patch:  python tests/test_counter_activity.py
 
-Members idle for 48 hours or more must never be listed or DMed as a counter (used by
+Members idle for 72 hours or more must never be listed or DMed as a counter (used by
 both /counter nation and the automatic DMs). Uses stubs: no Discord or network needed.
 """
 import os
@@ -62,17 +62,17 @@ def member(i, last_active, soldiers=50000):
             "alliance_position": "MEMBER"}
 
 
-def test_limit_is_48_hours():
-    assert counter.COUNTER_MAX_INACTIVE_HOURS == 48
+def test_limit_is_72_hours():
+    assert counter.COUNTER_MAX_INACTIVE_HOURS == 72
 
 
-def test_active_within_48_hours_can_counter():
-    for hours in (0, 1, 24, 47):
+def test_active_within_72_hours_can_counter():
+    for hours in (0, 1, 24, 47, 49, 71):      # 49h used to be excluded under the 48-hour rule
         assert counter.list_candidates(member(1, ago(hours=hours)), ENEMY), hours
 
 
-def test_idle_48_hours_or_more_cannot_counter():
-    for hours in (49, 72, 24 * 5, 24 * 6):    # 3 and 5-6 days used to pass the old 7-day rule
+def test_idle_72_hours_or_more_cannot_counter():
+    for hours in (73, 96, 24 * 5, 24 * 6):    # 4-6 days: out (the old 7-day rule let 4-6 days through)
         assert not counter.list_candidates(member(1, ago(hours=hours)), ENEMY), hours
 
 
@@ -82,17 +82,17 @@ def test_unknown_activity_is_not_hidden():
 
 
 def test_z_suffix_and_naive_timestamps_are_read():
-    z = (datetime.now(timezone.utc) - timedelta(hours=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    naive = (datetime.now(timezone.utc) - timedelta(hours=60)).replace(tzinfo=None).isoformat()
+    z = (datetime.now(timezone.utc) - timedelta(hours=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    naive = (datetime.now(timezone.utc) - timedelta(hours=100)).replace(tzinfo=None).isoformat()
     assert not counter.list_candidates(member(1, z), ENEMY)
     assert not counter.list_candidates(member(1, naive), ENEMY)
 
 
 def test_auto_dm_ranking_skips_idle_members_and_keeps_order():
-    members = [member(10, ago(days=3), soldiers=999999),   # strongest, but idle 3 days
+    members = [member(10, ago(days=4), soldiers=999999),   # strongest, but idle 4 days
                member(11, ago(hours=2), soldiers=90000),
-               member(12, ago(hours=40), soldiers=80000),
-               member(13, ago(hours=50), soldiers=70000)]
+               member(12, ago(hours=60), soldiers=80000),
+               member(13, ago(hours=80), soldiers=70000)]
     ranked = counter.rank_counter_candidates(members, ENEMY)
     assert [m["id"] for m in ranked] == [11, 12]
 

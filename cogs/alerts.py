@@ -12,7 +12,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils import counter_dm_db, database, embeds
-from cogs.counter import qualifies, military_total, rank_counter_candidates
+from cogs.counter import COUNTER_MAX_INACTIVE_HOURS, qualifies, military_total, rank_counter_candidates
 from utils.formatting import format_duration, military_line, nation_block
 from utils.spy_suspects import find_possible_spy_suspects
 from utils.spy_alerts import handle_espionage_check
@@ -650,7 +650,7 @@ class Alerts(commands.Cog):
             embed = embeds.warning(
                 "No Qualifying Counters",
                 header + "No member is in range with a free offensive slot and activity in the last "
-                "48 hours. MA needs to find a counter manually.",
+                f"{COUNTER_MAX_INACTIVE_HOURS} hours. MA needs to find a counter manually.",
             )
             content = ping
         elif not reached:
