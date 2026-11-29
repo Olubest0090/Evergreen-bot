@@ -41,7 +41,7 @@ def is_inactive(last_active_iso: str | None, days: int = 7) -> bool:
         return False
 
 
-COUNTER_SKIP_DEFENDER_INACTIVE_HOURS = 48  # no counter DMs if the defender has been idle this long
+COUNTER_SKIP_DEFENDER_INACTIVE_HOURS = 48  # default; /alerts autocounter inactivity changes it per server
 
 
 def is_inactive_hours(last_active_iso: str | None, hours: float) -> bool:
@@ -56,6 +56,13 @@ def is_inactive_hours(last_active_iso: str | None, hours: float) -> bool:
         return (datetime.now(timezone.utc) - last).total_seconds() >= hours * 3600
     except Exception:
         return False
+
+
+def counter_idle_hours(config: dict) -> int:
+    """Hours of idleness after which an attacked member gets no counter DMs
+    (0 = never skip). Falls back to the default when the server has not set one."""
+    hours = config.get("auto_counter_inactive_hours")
+    return COUNTER_SKIP_DEFENDER_INACTIVE_HOURS if hours is None else int(hours)
 
 
 class Alerts(commands.Cog):
@@ -130,17 +137,32 @@ class Alerts(commands.Cog):
             )
         )
 
-    @alerts_group.command(name="autocounter", description="Toggle automatic counter-request DMs on defensive wars")
-    @app_commands.describe(enabled="True = send counter DMs, False = disable them")
-    async def autocounter(self, interaction: discord.Interaction, enabled: bool):
-        await database._upsert_alerts_config(interaction.guild_id, auto_counter_enabled=enabled)
-        status = "enabled" if enabled else "disabled"
-        await interaction.response.send_message(
-            embed=embeds.success(
-                "Auto-Counter Updated",
-                f"Automatic counter-request DMs are now **{status}**.",
+    @alerts_group.command(name="autocounter", description="Counter-request DMs on defensive wars: on/off and idle limit")
+    @app_commands.describe(
+        enabled="True = send counter DMs, False = disable them",
+        inactivity="Hours: no counter DMs if the attacked member has been idle this long (0 = never skip)",
+    )
+    async def autocounter(self, interaction: discord.Interaction, enabled: bool, inactivity: int | None = None):
+        if inactivity is not None and not 0 <= inactivity <= 720:
+            await interaction.response.send_message(
+                embed=embeds.error("Invalid Inactivity", "Use a whole number of hours from 0 to 720 (0 = never skip)."),
+                ephemeral=True,
             )
-        )
+            return
+        fields = {"auto_counter_enabled": enabled}
+        if inactivity is not None:
+            fields["auto_counter_inactive_hours"] = inactivity
+        await database._upsert_alerts_config(interaction.guild_id, **fields)
+        config = await database.get_alerts_config(interaction.guild_id) or {}
+        hours = counter_idle_hours(config)
+        status = "enabled" if enabled else "disabled"
+        text = f"Automatic counter-request DMs are now **{status}**."
+        if enabled:
+            if hours:
+                text += f"\nNo DMs when the attacked member has been idle **{hours} hours** or more."
+            else:
+                text += "\nIdle members are **not** skipped (limit off)."
+        await interaction.response.send_message(embed=embeds.success("Auto-Counter Updated", text))
 
     @alerts_group.command(
         name="retractcounter",
@@ -265,7 +287,9 @@ class Alerts(commands.Cog):
             f"**Defensive War Alerts:** {fmt_channel(config.get('defense_channel_id'))}",
             f"**Offensive War Alerts:** {fmt_channel(config.get('offensive_channel_id'))}",
             f"**Espionage Alerts:** {fmt_channel(config.get('espionage_channel_id'))}",
-            f"**Auto-Counter DMs:** {'ON' if config.get('auto_counter_enabled', True) else 'OFF'}",
+            f"**Auto-Counter DMs:** {'ON' if config.get('auto_counter_enabled', True) else 'OFF'}"
+            f" · skip attacked members idle: "
+            f"{str(counter_idle_hours(config)) + 'h+' if counter_idle_hours(config) else 'never'}",
         ]
         await interaction.response.send_message(
             embed=embeds.info("Alert Configuration", "\n".join(lines))
@@ -408,12 +432,13 @@ class Alerts(commands.Cog):
             # A counter-attack is already being fought by one of our members, so
             # asking more members to counter it would be an error: no DMs.
             if config.get("auto_counter_enabled", True) and not is_counter:
+                limit_hours = counter_idle_hours(config)
                 defender_last_active = (war.get("defender") or {}).get("last_active")
-                if is_inactive_hours(defender_last_active, COUNTER_SKIP_DEFENDER_INACTIVE_HOURS):
+                if limit_hours and is_inactive_hours(defender_last_active, limit_hours):
                     # Nobody is around to defend: asking members to counter is pointless.
                     print(
                         f"[alerts] war {war_id}: defender idle "
-                        f"{COUNTER_SKIP_DEFENDER_INACTIVE_HOURS}h+, counter DMs skipped"
+                        f"{limit_hours}h+, counter DMs skipped"
                     )
                 else:
                     await self._dispatch_counter_requests(guild_id, config, war)
