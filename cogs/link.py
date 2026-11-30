@@ -316,7 +316,7 @@ class WhoisView(View):
         except Exception as e:
             await interaction.followup.send(f"Error calculating revenue: `{str(e)}`", ephemeral=True)
 
-        @discord.ui.button(label="Timers", style=discord.ButtonStyle.secondary, emoji="⏱️")
+    @discord.ui.button(label="Timers", style=discord.ButtonStyle.secondary, emoji="⏱️")
     async def timers_button(self, interaction: discord.Interaction, button: Button):
         """Locutus TurnTimer: city / project / beige / vacation (turns left)."""
         nation = self.nation
