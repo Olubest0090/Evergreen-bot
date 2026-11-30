@@ -118,6 +118,44 @@ class PWApiClient:
               projects
               turns_since_last_city
               turns_since_last_project
+              iron_works
+              bauxite_works
+              arms_stockpile
+              emergency_gasoline_reserve
+              mass_irrigation
+              international_trade_center
+              missile_launch_pad
+              nuclear_research_facility
+              iron_dome
+              vital_defense_system
+              intelligence_agency
+              center_for_civil_engineering
+              propaganda_bureau
+              uranium_enrichment_program
+              urban_planning
+              advanced_urban_planning
+              space_program
+              spy_satellite
+              moon_landing
+              pirate_economy
+              recycling_initiative
+              telecommunications_satellite
+              green_technologies
+              arable_land_agency
+              clinical_research_center
+              specialized_police_training_program
+              advanced_engineering_corps
+              government_support_agency
+              research_and_development_center
+              resource_production_center
+              metropolitan_planning
+              advanced_metropolitan_planning
+              military_doctrine
+              military_research_center
+              military_salvage
+              fallout_shelter
+              advanced_pirate_economy
+              bureau_of_domestic_affairs
               mass_irrigation
               international_trade_center
               telecommunications_satellite

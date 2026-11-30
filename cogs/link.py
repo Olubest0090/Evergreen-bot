@@ -64,10 +64,54 @@ def format_duration(last_active_iso: str | None) -> str:
 
 
 
-# Locutus TurnTimer: remaining = cooldown - turns_since_last_*
-# Cooldowns match Locutus GameTimers (city/project = 20 turns each; 1 turn = 2h)
-CITY_TIMER_TURNS = 20
-PROJECT_TIMER_TURNS = 20
+# Locutus GameTimers (turns; 1 turn = 2 hours)
+# CITY: 10*12=120 when cities >= 10; PROJECT: 120; COLOR/POLICIES: 60; BEIGE_FROM_WAR: 24
+CITY_TIMER_TURNS = 120
+PROJECT_TIMER_TURNS = 120
+COLOR_TIMER_TURNS = 60
+POLICY_TIMER_TURNS = 60
+
+# GraphQL boolean project fields → short labels (Locutus-style list)
+PROJECT_FLAGS = [
+    ("iron_works", "IW"),
+    ("bauxite_works", "BW"),
+    ("arms_stockpile", "AS"),
+    ("emergency_gasoline_reserve", "EGR"),
+    ("mass_irrigation", "MI"),
+    ("international_trade_center", "ITC"),
+    ("missile_launch_pad", "MLP"),
+    ("nuclear_research_facility", "NRF"),
+    ("iron_dome", "ID"),
+    ("vital_defense_system", "VDS"),
+    ("intelligence_agency", "IA"),
+    ("center_for_civil_engineering", "CFCE"),
+    ("propaganda_bureau", "PB"),
+    ("uranium_enrichment_program", "UEP"),
+    ("urban_planning", "UP"),
+    ("advanced_urban_planning", "AUP"),
+    ("space_program", "SP"),
+    ("spy_satellite", "SS"),
+    ("moon_landing", "ML"),
+    ("pirate_economy", "PE"),
+    ("recycling_initiative", "RI"),
+    ("telecommunications_satellite", "TS"),
+    ("green_technologies", "GT"),
+    ("arable_land_agency", "ALA"),
+    ("clinical_research_center", "CRC"),
+    ("specialized_police_training_program", "SPTP"),
+    ("advanced_engineering_corps", "AEC"),
+    ("government_support_agency", "GSA"),
+    ("research_and_development_center", "RADC"),
+    ("resource_production_center", "RPC"),
+    ("metropolitan_planning", "MP"),
+    ("advanced_metropolitan_planning", "AMP"),
+    ("military_doctrine", "MD"),
+    ("military_research_center", "MRC"),
+    ("military_salvage", "MS"),
+    ("fallout_shelter", "FS"),
+    ("advanced_pirate_economy", "APE"),
+    ("bureau_of_domestic_affairs", "BODA"),
+]
 
 
 def turns_remaining(turns_since, cooldown: int) -> int:
@@ -86,21 +130,32 @@ def format_turns_timer(turns_left: int) -> str:
     hours = turns_left * 2  # PnW turn = 2 hours
     if hours >= 24:
         d, h = divmod(hours, 24)
-        return f"**{turns_left} turns** (\\~{d}d {h}h)"
-    return f"**{turns_left} turns** (\\~{hours}h)"
+        return f"**{turns_left} turns** (~{d}d {h}h)"
+    return f"**{turns_left} turns** (~{hours}h)"
 
 
-def format_timer_seconds(seconds: int | float | None) -> str:
-    if not seconds or seconds <= 0:
-        return "Ready"
-    hours, rem = divmod(int(seconds), 3600)
-    minutes = rem // 60
-    if hours >= 24:
-        days, hours = divmod(hours, 24)
-        return f"{days}d {hours}h"
-    if hours:
-        return f"{hours}h {minutes}m"
-    return f"{minutes}m"
+def project_slot_cap(nation: dict) -> int:
+    """Rough max project slots (base + planning projects)."""
+    cap = 20
+    if nation.get("urban_planning"):
+        cap += 1
+    if nation.get("advanced_urban_planning"):
+        cap += 2
+    if nation.get("metropolitan_planning"):
+        cap += 2
+    if nation.get("advanced_metropolitan_planning"):
+        cap += 4
+    if nation.get("government_support_agency"):
+        cap += 1
+    return cap
+
+
+def owned_projects(nation: dict) -> list[str]:
+    out = []
+    for field, label in PROJECT_FLAGS:
+        if nation.get(field):
+            out.append(label)
+    return out
 
 
 def build_nation_embed(
@@ -261,31 +316,43 @@ class WhoisView(View):
         except Exception as e:
             await interaction.followup.send(f"Error calculating revenue: `{str(e)}`", ephemeral=True)
 
-    @discord.ui.button(label="Timers", style=discord.ButtonStyle.secondary, emoji="⏱️")
+        @discord.ui.button(label="Timers", style=discord.ButtonStyle.secondary, emoji="⏱️")
     async def timers_button(self, interaction: discord.Interaction, button: Button):
-        """Locutus-style /nation TurnTimer: city + project turns left."""
+        """Locutus TurnTimer: city / project / beige / vacation (turns left)."""
         nation = self.nation
-        city_left = turns_remaining(nation.get("turns_since_last_city"), CITY_TIMER_TURNS)
+        num_cities = len(nation.get("cities") or [])
+        # Locutus: city timer only meaningful at 10+ cities (120-turn cooldown)
+        city_cd = CITY_TIMER_TURNS if num_cities >= 10 else CITY_TIMER_TURNS
+        city_left = turns_remaining(nation.get("turns_since_last_city"), city_cd)
         proj_left = turns_remaining(nation.get("turns_since_last_project"), PROJECT_TIMER_TURNS)
         projects = int(nation.get("projects") or 0)
-        # rough slot estimate (same idea as before)
-        max_projects = 20
-        if nation.get("urban_planning"):
-            max_projects += 5
-        if nation.get("advanced_urban_planning"):
-            max_projects += 5
+        slots = project_slot_cap(nation)
         beige = int(nation.get("beige_turns") or 0)
         vacation = int(nation.get("vacation_mode_turns") or 0)
 
-        text = (
-            f"**City timer:** {format_turns_timer(city_left)}\n"
-            f"**Project timer:** {format_turns_timer(proj_left)} "
-            f"| slots **{projects}/{max_projects}**\n"
-            f"**Beige:** {beige} turns" + (f" (\\~{beige * 2}h)" if beige else "") + "\n"
-            f"**Vacation:** {vacation} turns" + (f" (\\~{vacation * 2}h)" if vacation else "")
-        )
-        embed = embeds.info("Nation Timers", text)
+        lines = [
+            f"**City:** {format_turns_timer(city_left)} ({num_cities} cities)",
+            f"**Project:** {format_turns_timer(proj_left)} | slots **{projects}/{slots}**",
+            f"**Beige:** {beige} turns" + (f" (~{beige * 2}h)" if beige else " (none)"),
+            f"**Vacation:** {vacation} turns" + (f" (~{vacation * 2}h)" if vacation else " (none)"),
+        ]
+        embed = embeds.info("Nation Timers", "\n".join(lines))
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @discord.ui.button(label="Projects", style=discord.ButtonStyle.secondary, emoji="🏗️")
+    async def projects_button(self, interaction: discord.Interaction, button: Button):
+        """List owned projects (short codes), Locutus-style."""
+        nation = self.nation
+        owned = owned_projects(nation)
+        count = int(nation.get("projects") or 0)
+        slots = project_slot_cap(nation)
+        if owned:
+            body = f"**{count}/{slots}** slots\n\n" + ", ".join(owned)
+        else:
+            body = f"**{count}/{slots}** slots\n\n*No project flags returned from API (or none owned).*"
+        embed = embeds.info("Projects", body)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
 
 
 
