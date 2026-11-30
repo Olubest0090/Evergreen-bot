@@ -9,6 +9,9 @@ from discord.ext import commands
 from utils import embeds
 from utils.battle_sim import Force, simulate_air, simulate_ground, simulate_naval, ratio_label, VICTORY_NAME
 from cogs.link import resolve_nation
+from typing import Optional
+from utils.battle_report import Matchup
+from utils.battle_ui import send_full_report
 
 
 def _force_from_nation(n: dict, munitions: bool = True) -> Force:
@@ -47,6 +50,45 @@ class Simulate(commands.Cog):
         att = await resolve_nation(client, attacker)
         deff = await resolve_nation(client, defender)
         return att, deff
+
+    @sim.command(name="full", description="Ground, air and naval odds in one report, with a swap-sides button")
+    @app_commands.describe(
+        attacker="Attacking nation: ID, URL or exact name",
+        defender="Defending nation: ID, URL or exact name",
+        air_superiority="Who already holds air superiority (halves the other side's tanks)",
+        attacker_munitions="Attacker soldiers armed with munitions (default yes)",
+        defender_munitions="Defender soldiers armed with munitions (default yes)",
+    )
+    @app_commands.choices(air_superiority=[
+        app_commands.Choice(name="Nobody", value="none"),
+        app_commands.Choice(name="Attacker", value="attacker"),
+        app_commands.Choice(name="Defender", value="defender"),
+    ])
+    async def full(
+        self,
+        interaction: discord.Interaction,
+        attacker: str,
+        defender: str,
+        air_superiority: Optional[app_commands.Choice[str]] = None,
+        attacker_munitions: bool = True,
+        defender_munitions: bool = True,
+    ):
+        await interaction.response.defer()
+        try:
+            att_n, def_n = await self._two_nations(interaction, attacker, defender)
+        except Exception as e:
+            return await interaction.followup.send(embed=embeds.error("Lookup Failed", f"P&W API error: `{e}`"))
+        if not att_n or not def_n:
+            return await interaction.followup.send(embed=embeds.error("Nation not found"))
+        sup = air_superiority.value if air_superiority else "none"
+        matchup = Matchup(
+            att_n, def_n,
+            att_munitions=attacker_munitions,
+            def_munitions=defender_munitions,
+            att_air_sup=(sup == "attacker"),
+            def_air_sup=(sup == "defender"),
+        )
+        await send_full_report(interaction, matchup)
 
     @sim.command(name="air", description="Simulate airstrike / dogfight odds")
     @app_commands.describe(attacker="Attacker nation", defender="Defender nation")
