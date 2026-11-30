@@ -118,49 +118,47 @@ class PWApiClient:
               projects
               turns_since_last_city
               turns_since_last_project
-              iron_works
-              bauxite_works
-              arms_stockpile
-              emergency_gasoline_reserve
-              mass_irrigation
-              international_trade_center
-              missile_launch_pad
-              nuclear_research_facility
-              iron_dome
-              vital_defense_system
-              intelligence_agency
-              center_for_civil_engineering
-              propaganda_bureau
-              uranium_enrichment_program
-              urban_planning
               advanced_urban_planning
+              arms_stockpile
+              bauxite_works
+              center_for_civil_engineering
+              urban_planning
+              emergency_gasoline_reserve
+              central_intelligence_agency
+              international_trade_center
+              iron_dome
+              iron_works
+              mass_irrigation
+              missile_launch_pad
+              moon_landing
+              nuclear_research_facility
+              propaganda_bureau
               space_program
               spy_satellite
-              moon_landing
-              pirate_economy
+              uranium_enrichment_program
+              vital_defense_system
               recycling_initiative
+              pirate_economy
+              green_tech
               telecommunications_satellite
-              green_technologies
+              advanced_engineering_corps
               arable_land_agency
               clinical_research_center
               specialized_police_training_program
-              advanced_engineering_corps
-              government_support_agency
               research_and_development_center
-              resource_production_center
+              activity_center
+              government_support_agency
               metropolitan_planning
-              advanced_metropolitan_planning
-              military_doctrine
-              military_research_center
               military_salvage
               fallout_shelter
-              advanced_pirate_economy
               bureau_of_domestic_affairs
-              mass_irrigation
-              international_trade_center
-              telecommunications_satellite
-              urban_planning
-              advanced_urban_planning
+              advanced_pirate_economy
+              mars_landing
+              surveillance_network
+              guiding_satellite
+              nuclear_launch_facility
+              military_research_center
+              military_doctrine
               offensive_wars {
                 id turns_left naval_blockade att_id def_id
                 defender { id nation_name alliance_id }

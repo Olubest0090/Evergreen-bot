@@ -73,44 +73,47 @@ POLICY_TIMER_TURNS = 60
 
 # GraphQL boolean project fields → short labels (Locutus-style list)
 PROJECT_FLAGS = [
-    ("iron_works", "IW"),
-    ("bauxite_works", "BW"),
-    ("arms_stockpile", "AS"),
-    ("emergency_gasoline_reserve", "EGR"),
-    ("mass_irrigation", "MI"),
-    ("international_trade_center", "ITC"),
-    ("missile_launch_pad", "MLP"),
-    ("nuclear_research_facility", "NRF"),
-    ("iron_dome", "ID"),
-    ("vital_defense_system", "VDS"),
-    ("intelligence_agency", "IA"),
-    ("center_for_civil_engineering", "CFCE"),
-    ("propaganda_bureau", "PB"),
-    ("uranium_enrichment_program", "UEP"),
-    ("urban_planning", "UP"),
     ("advanced_urban_planning", "AUP"),
+    ("arms_stockpile", "AS"),
+    ("bauxite_works", "BW"),
+    ("center_for_civil_engineering", "CFCE"),
+    ("urban_planning", "UP"),
+    ("emergency_gasoline_reserve", "EGR"),
+    ("central_intelligence_agency", "IA"),
+    ("international_trade_center", "ITC"),
+    ("iron_dome", "ID"),
+    ("iron_works", "IW"),
+    ("mass_irrigation", "MI"),
+    ("missile_launch_pad", "MLP"),
+    ("moon_landing", "ML"),
+    ("nuclear_research_facility", "NRF"),
+    ("propaganda_bureau", "PB"),
     ("space_program", "SP"),
     ("spy_satellite", "SS"),
-    ("moon_landing", "ML"),
-    ("pirate_economy", "PE"),
+    ("uranium_enrichment_program", "UEP"),
+    ("vital_defense_system", "VDS"),
     ("recycling_initiative", "RI"),
+    ("pirate_economy", "PE"),
+    ("green_tech", "GT"),
     ("telecommunications_satellite", "TS"),
-    ("green_technologies", "GT"),
+    ("advanced_engineering_corps", "AEC"),
     ("arable_land_agency", "ALA"),
     ("clinical_research_center", "CRC"),
     ("specialized_police_training_program", "SPTP"),
-    ("advanced_engineering_corps", "AEC"),
-    ("government_support_agency", "GSA"),
     ("research_and_development_center", "RADC"),
-    ("resource_production_center", "RPC"),
+    ("activity_center", "AC"),
+    ("government_support_agency", "GSA"),
     ("metropolitan_planning", "MP"),
-    ("advanced_metropolitan_planning", "AMP"),
-    ("military_doctrine", "MD"),
-    ("military_research_center", "MRC"),
     ("military_salvage", "MS"),
     ("fallout_shelter", "FS"),
-    ("advanced_pirate_economy", "APE"),
     ("bureau_of_domestic_affairs", "BODA"),
+    ("advanced_pirate_economy", "APE"),
+    ("mars_landing", "MARS"),
+    ("surveillance_network", "SN"),
+    ("guiding_satellite", "GS"),
+    ("nuclear_launch_facility", "NLF"),
+    ("military_research_center", "MRC"),
+    ("military_doctrine", "MD"),
 ]
 
 
@@ -143,8 +146,6 @@ def project_slot_cap(nation: dict) -> int:
         cap += 2
     if nation.get("metropolitan_planning"):
         cap += 2
-    if nation.get("advanced_metropolitan_planning"):
-        cap += 4
     if nation.get("government_support_agency"):
         cap += 1
     return cap
