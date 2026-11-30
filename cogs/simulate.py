@@ -51,6 +51,14 @@ class Simulate(commands.Cog):
         deff = await resolve_nation(client, defender)
         return att, deff
 
+    async def _with_units(self, nation: dict) -> dict:
+        """A nation looked up without military data is fetched again by ID, so the
+        odds are never silently calculated from zero units."""
+        if all(key in nation for key in ("soldiers", "tanks", "aircraft", "ships")):
+            return nation
+        full = await self.bot.pw_client.get_nation(int(nation["id"]))
+        return full or nation
+
     @sim.command(name="full", description="Ground, air and naval odds in one report, with a swap-sides button")
     @app_commands.describe(
         attacker="Attacking nation: ID, URL or exact name",
@@ -80,6 +88,11 @@ class Simulate(commands.Cog):
             return await interaction.followup.send(embed=embeds.error("Lookup Failed", f"P&W API error: `{e}`"))
         if not att_n or not def_n:
             return await interaction.followup.send(embed=embeds.error("Nation not found"))
+        try:
+            att_n = await self._with_units(att_n)
+            def_n = await self._with_units(def_n)
+        except Exception as e:
+            return await interaction.followup.send(embed=embeds.error("Lookup Failed", f"P&W API error: `{e}`"))
         sup = air_superiority.value if air_superiority else "none"
         matchup = Matchup(
             att_n, def_n,

@@ -275,8 +275,21 @@ class Interaction:
         self.followup = Followup()
 
 
-def run_full(attacker, defender, **kw):
-    cog = sim_mod.Simulate(types.SimpleNamespace(pw_client=object()))
+class FakePW:
+    """get_nation(id) returns the full record, like the real client."""
+
+    def __init__(self, fail=False):
+        self.calls, self.fail = [], fail
+
+    async def get_nation(self, nation_id):
+        self.calls.append(nation_id)
+        if self.fail:
+            raise RuntimeError("api down")
+        return {11: YEMA, 22: NIGERIAA}.get(nation_id)
+
+
+def run_full(attacker, defender, pw=None, **kw):
+    cog = sim_mod.Simulate(types.SimpleNamespace(pw_client=pw or FakePW()))
     interaction = Interaction()
     asyncio.run(cog.full(interaction, attacker, defender, **kw))
     return interaction.followup.sent
@@ -307,6 +320,49 @@ def test_unknown_nation_and_api_errors_are_reported():
     sent = run_full("boom", "Yema")
     assert sent[0]["embed"].kind == "error" and sent[0]["embed"].title == "Lookup Failed"
     assert sent[0]["view"] is None
+
+
+LIGHT = {"NigeriaA": {"id": 22, "nation_name": "NigeriaA", "leader_name": "P", "score": 7221.27},
+         "Yema": {"id": 11, "nation_name": "Yema", "leader_name": "Y", "score": 6000.0}}
+
+
+def test_name_lookup_without_unit_data_is_refetched_by_id():
+    """The real bug: get_nation_by_name returned no military fields, so every unit showed as 0."""
+    NATIONS.update(LIGHT)
+    try:
+        pw = FakePW()
+        sent = run_full("NigeriaA", "Yema", pw=pw)
+        assert sorted(pw.calls) == [11, 22]                                # both refetched by id
+        forces = dict(sent[0]["embed"].fields)["Forces"]
+        assert "480,000" in forces and "500,000" in forces                 # real units, not zeros
+        assert all("cannot attack" not in t for n, t in sent[0]["embed"].fields if n != "Forces")
+    finally:
+        NATIONS.update({"NigeriaA": NIGERIAA, "Yema": YEMA})
+
+
+def test_nations_that_already_have_units_are_not_refetched():
+    pw = FakePW()
+    run_full("NigeriaA", "Yema", pw=pw)
+    assert pw.calls == []
+
+
+def test_a_failed_refetch_is_an_error_not_zeros():
+    NATIONS.update(LIGHT)
+    try:
+        sent = run_full("NigeriaA", "Yema", pw=FakePW(fail=True))
+        assert sent[0]["embed"].kind == "error" and sent[0]["embed"].title == "Lookup Failed"
+        assert sent[0]["view"] is None
+    finally:
+        NATIONS.update({"NigeriaA": NIGERIAA, "Yema": YEMA})
+
+
+def test_name_lookup_query_asks_for_the_military_fields():
+    import re
+    src = open(os.path.join(os.path.dirname(__file__), "..", "utils", "pw_api.py"), encoding="utf-8").read()
+    body = src[src.index("async def get_nation_by_name"):]
+    body = body[: body.index("async def ", 10)]
+    for field in ("soldiers", "tanks", "aircraft", "ships", "missiles", "nukes", "spies"):
+        assert re.search(rf"\b{field}\b", body), field
 
 
 def test_the_existing_simulate_commands_are_still_there():

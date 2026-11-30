@@ -186,6 +186,13 @@ class PWApiClient:
               score
               alliance_id
               alliance { name }
+              soldiers
+              tanks
+              aircraft
+              ships
+              missiles
+              nukes
+              spies
             }
           }
         }
