@@ -73,47 +73,47 @@ POLICY_TIMER_TURNS = 60
 
 # GraphQL boolean project fields → short labels (Locutus-style list)
 PROJECT_FLAGS = [
-    ("advanced_urban_planning", "AUP"),
-    ("arms_stockpile", "AS"),
-    ("bauxite_works", "BW"),
-    ("center_for_civil_engineering", "CFCE"),
-    ("urban_planning", "UP"),
-    ("emergency_gasoline_reserve", "EGR"),
-    ("central_intelligence_agency", "IA"),
-    ("international_trade_center", "ITC"),
-    ("iron_dome", "ID"),
-    ("iron_works", "IW"),
-    ("mass_irrigation", "MI"),
-    ("missile_launch_pad", "MLP"),
-    ("moon_landing", "ML"),
-    ("nuclear_research_facility", "NRF"),
-    ("propaganda_bureau", "PB"),
-    ("space_program", "SP"),
-    ("spy_satellite", "SS"),
-    ("uranium_enrichment_program", "UEP"),
-    ("vital_defense_system", "VDS"),
-    ("recycling_initiative", "RI"),
-    ("pirate_economy", "PE"),
-    ("green_tech", "GT"),
-    ("telecommunications_satellite", "TS"),
-    ("advanced_engineering_corps", "AEC"),
-    ("arable_land_agency", "ALA"),
-    ("clinical_research_center", "CRC"),
-    ("specialized_police_training_program", "SPTP"),
-    ("research_and_development_center", "RADC"),
-    ("activity_center", "AC"),
-    ("government_support_agency", "GSA"),
-    ("metropolitan_planning", "MP"),
-    ("military_salvage", "MS"),
-    ("fallout_shelter", "FS"),
-    ("bureau_of_domestic_affairs", "BODA"),
-    ("advanced_pirate_economy", "APE"),
-    ("mars_landing", "MARS"),
-    ("surveillance_network", "SN"),
-    ("guiding_satellite", "GS"),
-    ("nuclear_launch_facility", "NLF"),
-    ("military_research_center", "MRC"),
-    ("military_doctrine", "MD"),
+    ("advanced_urban_planning", "Advanced Urban Planning"),
+    ("arms_stockpile", "Arms Stockpile"),
+    ("bauxite_works", "Bauxite Works"),
+    ("center_for_civil_engineering", "Center for Civil Engineering"),
+    ("urban_planning", "Urban Planning"),
+    ("emergency_gasoline_reserve", "Emergency Gasoline Reserve"),
+    ("central_intelligence_agency", "Central Intelligence Agency"),
+    ("international_trade_center", "International Trade Center"),
+    ("iron_dome", "Iron Dome"),
+    ("iron_works", "Iron Works"),
+    ("mass_irrigation", "Mass Irrigation"),
+    ("missile_launch_pad", "Missile Launch Pad"),
+    ("moon_landing", "Moon Landing"),
+    ("nuclear_research_facility", "Nuclear Research Facility"),
+    ("propaganda_bureau", "Propaganda Bureau"),
+    ("space_program", "Space Program"),
+    ("spy_satellite", "Spy Satellite"),
+    ("uranium_enrichment_program", "Uranium Enrichment Program"),
+    ("vital_defense_system", "Vital Defense System"),
+    ("recycling_initiative", "Recycling Initiative"),
+    ("pirate_economy", "Pirate Economy"),
+    ("green_tech", "Green Technologies"),
+    ("telecommunications_satellite", "Telecommunications Satellite"),
+    ("advanced_engineering_corps", "Advanced Engineering Corps"),
+    ("arable_land_agency", "Arable Land Agency"),
+    ("clinical_research_center", "Clinical Research Center"),
+    ("specialized_police_training_program", "Specialized Police Training Program"),
+    ("research_and_development_center", "Research and Development Center"),
+    ("activity_center", "Activity Center"),
+    ("government_support_agency", "Government Support Agency"),
+    ("metropolitan_planning", "Metropolitan Planning"),
+    ("military_salvage", "Military Salvage"),
+    ("fallout_shelter", "Fallout Shelter"),
+    ("bureau_of_domestic_affairs", "Bureau of Domestic Affairs"),
+    ("advanced_pirate_economy", "Advanced Pirate Economy"),
+    ("mars_landing", "Mars Landing"),
+    ("surveillance_network", "Surveillance Network"),
+    ("guiding_satellite", "Guiding Satellite"),
+    ("nuclear_launch_facility", "Nuclear Launch Facility"),
+    ("military_research_center", "Military Research Center"),
+    ("military_doctrine", "Military Doctrine"),
 ]
 
 
@@ -342,15 +342,16 @@ class WhoisView(View):
 
     @discord.ui.button(label="Projects", style=discord.ButtonStyle.secondary, emoji="🏗️")
     async def projects_button(self, interaction: discord.Interaction, button: Button):
-        """List owned projects (short codes), Locutus-style."""
+        """List owned projects by full name."""
         nation = self.nation
         owned = owned_projects(nation)
         count = int(nation.get("projects") or 0)
         slots = project_slot_cap(nation)
         if owned:
-            body = f"**{count}/{slots}** slots\n\n" + ", ".join(owned)
+            listing = "\n".join(f"• {p}" for p in owned)
+            body = f"**{count}/{slots}** slots\n\n{listing}"
         else:
-            body = f"**{count}/{slots}** slots\n\n*No project flags returned from API (or none owned).*"
+            body = f"**{count}/{slots}** slots\n\n*No projects found (or API flags empty).*"
         embed = embeds.info("Projects", body)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
