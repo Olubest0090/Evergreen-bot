@@ -404,14 +404,16 @@ class Alerts(commands.Cog):
         spies_used: app_commands.Range[int, 1, 60] = DEFAULT_SPIES_USED,
         safety: app_commands.Choice[str] | None = None,
     ):
-        # Public reply (visible to everyone in the channel), plain text like Locutus.
+        # Public reply (visible to everyone in the channel), as an embed like the other commands.
         await interaction.response.defer()
         safety_value = safety.value if safety else "covert"
         try:
             result = await probe_spy_counters(self.bot.pw_client, nation_id)
             odds_text = describe_spy_odds(result.get("base"), spies_used, safety_value)
             if odds_text:
-                await interaction.followup.send(odds_text[:1900])
+                await interaction.followup.send(
+                    embed=embeds.info("Spy Odds", odds_text[:3500])
+                )
                 return
             # No odds available (nation not found, API error, rate limit):
             # show the diagnostic so the reason is visible.
