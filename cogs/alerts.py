@@ -389,7 +389,7 @@ class Alerts(commands.Cog):
 
     @alerts_group.command(
         name="spykills",
-        description="Spy info for a nation: spy count, odds per operation, and spy kill/loss counters",
+        description="Spy info for a nation: spy count and success odds for each operation",
     )
     @app_commands.choices(safety=SPY_SAFETY_CHOICES)
     @app_commands.describe(
@@ -404,23 +404,23 @@ class Alerts(commands.Cog):
         spies_used: app_commands.Range[int, 1, 60] = DEFAULT_SPIES_USED,
         safety: app_commands.Choice[str] | None = None,
     ):
-        await interaction.response.defer(ephemeral=True)
+        # Public reply (visible to everyone in the channel), plain text like Locutus.
+        await interaction.response.defer()
         safety_value = safety.value if safety else "covert"
         try:
             result = await probe_spy_counters(self.bot.pw_client, nation_id)
-            sections = []
             odds_text = describe_spy_odds(result.get("base"), spies_used, safety_value)
             if odds_text:
-                sections.append(odds_text)
-            sections.append(describe_spy_probe(result))
+                await interaction.followup.send(odds_text[:1900])
+                return
+            # No odds available (nation not found, API error, rate limit):
+            # show the diagnostic so the reason is visible.
             await interaction.followup.send(
-                embed=embeds.info("Spy Counter Test", "\n\n".join(sections)[:3500]),
-                ephemeral=True,
+                embed=embeds.info("Spy Lookup", describe_spy_probe(result)[:3500])
             )
         except Exception as e:
             await interaction.followup.send(
-                embed=embeds.error("Spy Counter Test Failed", str(e)[:900]),
-                ephemeral=True,
+                embed=embeds.error("Spy Lookup Failed", str(e)[:900])
             )
 
     @alerts_group.command(name="refresh", description="Force an immediate check for new wars/espionage")
