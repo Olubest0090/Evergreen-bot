@@ -1,8 +1,11 @@
 """
 Manual War Room commands requested by Kali.
 
-/manualwar open — paste an enemy nation link/ID → create channel, pick 3 members, ping + DM them
+/manualwar open — paste an enemy nation link/ID → create channel, pick 3 members, optionally ping + DM them
 /manualwar mass — paste an enemy alliance → auto-assign members (max 2 wars each), create multiple rooms
+
+Both commands have send_dm and ping options (default True) so members only get
+DMed / pinged when you want them to be.
 
 The group is named "manualwar" (not "warroom") because cogs/warroom.py already
 owns the top-level /warroom group; two groups with the same name raise
@@ -139,6 +142,8 @@ class ManualWarroom(commands.Cog):
         enemy="Enemy nation link, ID, or exact name",
         category="Optional category to put the channel in",
         members="How many members to assign (default 3)",
+        send_dm="DM the assigned members (default True)",
+        ping="Ping the assigned members in the war room channel (default True)",
     )
     async def open_room(
         self,
@@ -146,6 +151,8 @@ class ManualWarroom(commands.Cog):
         enemy: str,
         category: discord.CategoryChannel | None = None,
         members: app_commands.Range[int, 1, 5] = 3,
+        send_dm: bool = True,
+        ping: bool = True,
     ):
         await interaction.response.defer()
 
@@ -263,7 +270,8 @@ class ManualWarroom(commands.Cog):
             f"*Opened by {interaction.user.mention}*",
         )
 
-        mentions = " ".join(c["member"].mention for c in chosen)
+        # Mentions inside an embed never ping, so only the message content matters here.
+        mentions = " ".join(c["member"].mention for c in chosen) if ping else None
         pin_msg = await channel.send(content=mentions, embed=pin_embed)
         try:
             await pin_msg.pin()
@@ -271,23 +279,32 @@ class ManualWarroom(commands.Cog):
             pass
 
         # DM the assigned members
-        dm_text = (
-            f"**You have been assigned to a war room.**\n\n"
-            f"**Enemy:** {enemy_name}\n"
-            f"**Channel:** {channel.mention} in **{interaction.guild.name}**\n\n"
-            f"Please check the channel for details."
-        )
-        for c in chosen:
-            try:
-                await c["member"].send(embed=embeds.info("War Room Assignment", dm_text))
-            except Exception:
-                pass  # DMs closed
+        dm_failed = 0
+        if send_dm:
+            dm_text = (
+                f"**You have been assigned to a war room.**\n\n"
+                f"**Enemy:** {enemy_name}\n"
+                f"**Channel:** {channel.mention} in **{interaction.guild.name}**\n\n"
+                f"Please check the channel for details."
+            )
+            for c in chosen:
+                try:
+                    await c["member"].send(embed=embeds.info("War Room Assignment", dm_text))
+                except Exception:
+                    dm_failed += 1  # DMs closed
+
+        notes = []
+        notes.append("DMs sent" if send_dm else "no DMs")
+        notes.append("members pinged" if ping else "no ping")
+        extra = f"\n*{', '.join(notes)}*"
+        if send_dm and dm_failed:
+            extra += f"\n⚠️ {dm_failed} member(s) have DMs closed."
 
         await interaction.followup.send(
             embed=embeds.success(
                 "War Room Created",
                 f"{channel.mention} created for **{enemy_name}**\n"
-                f"Assigned: {', '.join(c['member'].mention for c in chosen)}",
+                f"Assigned: {', '.join(c['member'].mention for c in chosen)}{extra}",
             )
         )
 
@@ -304,6 +321,8 @@ class ManualWarroom(commands.Cog):
         category="Category to put the channels in",
         max_rooms="Maximum number of rooms to create (default 10)",
         members_per_room="Members to assign per room (default 3)",
+        send_dm="DM the assigned members (default True)",
+        ping="Ping the assigned members in each war room channel (default True)",
     )
     async def mass_rooms(
         self,
@@ -312,6 +331,8 @@ class ManualWarroom(commands.Cog):
         category: discord.CategoryChannel | None = None,
         max_rooms: app_commands.Range[int, 1, 25] = 10,
         members_per_room: app_commands.Range[int, 1, 5] = 3,
+        send_dm: bool = True,
+        ping: bool = True,
     ):
         await interaction.response.defer()
 
@@ -447,7 +468,7 @@ class ManualWarroom(commands.Cog):
                 f"**Assigned:**\n{our_blocks}\n\n"
                 f"*Mass opened by {interaction.user.mention}*",
             )
-            mentions = " ".join(c["member"].mention for c in chosen)
+            mentions = " ".join(c["member"].mention for c in chosen) if ping else None
             pin_msg = await channel.send(content=mentions, embed=pin_embed)
             try:
                 await pin_msg.pin()
@@ -455,17 +476,18 @@ class ManualWarroom(commands.Cog):
                 pass
 
             # DM them
-            for c in chosen:
-                try:
-                    await c["member"].send(
-                        embed=embeds.info(
-                            "War Room Assignment",
-                            f"You were assigned to fight **{enemy_name}**.\n"
-                            f"Channel: {channel.mention} in **{interaction.guild.name}**",
+            if send_dm:
+                for c in chosen:
+                    try:
+                        await c["member"].send(
+                            embed=embeds.info(
+                                "War Room Assignment",
+                                f"You were assigned to fight **{enemy_name}**.\n"
+                                f"Channel: {channel.mention} in **{interaction.guild.name}**",
+                            )
                         )
-                    )
-                except Exception:
-                    pass
+                    except Exception:
+                        pass
 
             created.append(f"{channel.mention} → **{enemy_name}** ({', '.join(c['member'].display_name for c in chosen)})")
 
@@ -477,6 +499,10 @@ class ManualWarroom(commands.Cog):
         summary.extend(created[:15])
         if len(created) > 15:
             summary.append(f"…and {len(created) - 15} more")
+
+        summary.append(
+            f"\n*{'DMs sent' if send_dm else 'no DMs'}, {'members pinged' if ping else 'no ping'}*"
+        )
 
         if skipped:
             summary.append(f"\n**Skipped ({len(skipped)}):**")
