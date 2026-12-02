@@ -3,10 +3,9 @@
 /fa — Foreign Affairs settings, currently the DNR top-X threshold
 /war checkdnr — check if a nation is protected under DNR
 
-Also runs a background loop that auto-syncs the ALLIES bloc from
-Evergreen's actual in-game treaties, adding new allies and removing
-ones whose treaty was cancelled — without touching anything a human
-added manually via /bloc add (tracked via the auto_synced flag).
+Blocs are managed by hand with /bloc add and /bloc remove. There is no
+automatic treaty syncing any more. The only background job left is a
+hygiene loop that drops alliances which no longer exist in-game.
 """
 
 import discord
@@ -164,7 +163,7 @@ BLOC_CHOICES = [
     app_commands.Choice(name="Extension", value="EXTENSION"),
 ]
 
-TREATY_SYNC_INTERVAL_SECONDS = 600
+DEAD_ALLIANCE_CHECK_INTERVAL_SECONDS = 600
 
 
 async def is_dnr_protected(bot, guild_id: int, alliance_id: int, nation_position: str | None = None) -> bool:
@@ -195,20 +194,10 @@ class Coalitions(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._dead_strikes: dict = {}
-        self.sync_treaties.start()
         self.cleanup_dead_alliances.start()
 
     def cog_unload(self):
-        self.sync_treaties.cancel()
         self.cleanup_dead_alliances.cancel()
-
-    async def cog_load(self):
-        # If /bloc syncnow was already used in ANY guild before this
-        # restart, remove it from the command tree entirely so it never
-        # gets re-registered on future syncs. (Per-guild flags are
-        # checked properly at call-time; this is just a startup guard
-        # for the common single-guild case.)
-        pass
 
     bloc_group = app_commands.Group(
         name="bloc",
@@ -236,8 +225,6 @@ class Coalitions(commands.Cog):
             await interaction.followup.send(embed=embeds.error("Alliance Not Found", f"No alliance matching `{alliance}`."))
             return
 
-        # Manual additions are never auto_synced, so the treaty sync
-        # loop will never remove them even if no treaty exists.
         await database.add_coalition_alliance(
             interaction.guild_id, alliance_data["id"], alliance_data["name"], bloc.value, auto_synced=False
         )
@@ -468,110 +455,11 @@ class Coalitions(commands.Cog):
         view = _EnemyView(top, me.get("nation_name", "You"), flag_str)
         await interaction.followup.send(embed=view.build_embed(), view=view)
 
-
-    @bloc_group.command(name="autosync", description="Turn automatic treaty syncing on or off for this server")
-    @app_commands.describe(enabled="If true, ALLIES/EXTENSION/DNR auto-update from real treaties every 10 minutes. If set to false, every entry this syncing previously added is removed.")
-    async def bloc_autosync(self, interaction: discord.Interaction, enabled: bool):
-        await interaction.response.defer()
-        config = await database.get_alerts_config(interaction.guild_id) or {}
-        if not config.get("alliance_id"):
-            await interaction.followup.send(
-                embed=embeds.error("No Alliance Set", "Set one first with /alerts alliance.")
-            )
-            return
-
-        await database._upsert_alerts_config(interaction.guild_id, auto_sync_treaties=enabled)
-
-        if enabled:
-            await interaction.followup.send(
-                embed=embeds.success(
-                    "Auto-Sync Enabled",
-                    "This server's ALLIES/EXTENSION/DNR blocs will now auto-update from real treaties "
-                    "every 10 minutes. This never affects any other server's coalitions.",
-                )
-            )
-        else:
-            removed = await database.clear_auto_synced_coalitions(interaction.guild_id)
-            await interaction.followup.send(
-                embed=embeds.success(
-                    "Auto-Sync Disabled",
-                    f"Auto-sync is now off for this server. Removed **{removed}** entries that auto-sync "
-                    f"had added. Anything you added manually with /bloc add is untouched.",
-                )
-            )
-
-    @bloc_group.command(name="syncnow", description="One-time manual treaty sync (disappears after first use)")
-    async def bloc_syncnow(self, interaction: discord.Interaction):
-        if not interaction.permissions.administrator:
-            ma_role_id = await database.get_guild_role(interaction.guild_id, "MA")
-            has_ma = ma_role_id and any(r.id == ma_role_id for r in interaction.user.roles)
-            if not has_ma:
-                await interaction.response.send_message(
-                    embed=embeds.error("Permission Denied", "Only Administrators or MA can run this."),
-                    ephemeral=True,
-                )
-                return
-
-        if await database.is_flag_used(interaction.guild_id, "bloc_syncnow"):
-            await interaction.response.send_message(
-                embed=embeds.info("Already Used", "This one-time command has already run and is disabled."),
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer()
-        config = await database.get_alerts_config(interaction.guild_id)
-        alliance_id = config.get("alliance_id") if config else None
-        if not alliance_id:
-            await interaction.followup.send(embed=embeds.error("No Alliance Set", "Set one with /alerts alliance first."))
-            return
-
-        try:
-            raw_treaties = await self.bot.pw_client.get_alliance_treaties(alliance_id)
-
-            before = await database.list_coalitions(interaction.guild_id, "ALLIES")
-            before_ids = {r["alliance_id"] for r in before}
-
-            await self._sync_guild_treaties(interaction.guild_id, alliance_id)
-
-            after = await database.list_coalitions(interaction.guild_id, "ALLIES")
-            after_ids = {r["alliance_id"] for r in after}
-            added = after_ids - before_ids
-            removed = before_ids - after_ids
-        except Exception as e:
-            await interaction.followup.send(embed=embeds.error("Sync Failed", f"P&W API error: `{e}`"))
-            return
-
-        treaty_names = ", ".join(t["other_alliance_name"] for t in raw_treaties) or "none found"
-
-        await database.mark_flag_used(interaction.guild_id, "bloc_syncnow")
-
-        # Remove this command from the tree and resync so it vanishes
-        # from Discord immediately, without needing a bot restart.
-        self.bloc_group.remove_command("syncnow")
-        await self.bot.tree.sync()
-
-        await interaction.followup.send(
-            embed=embeds.success(
-                "Treaty Sync Complete",
-                f"**Raw API treaty count:** {len(raw_treaties)} ({treaty_names})\n"
-                f"Added: {len(added)} | Removed: {len(removed)}\n\n"
-                f"This command is now permanently disabled and removed from Discord. "
-                f"The regular 10-minute auto-sync loop continues running as normal.",
-            )
-        )
-
-    @tasks.loop(seconds=TREATY_SYNC_INTERVAL_SECONDS)
+    @tasks.loop(seconds=DEAD_ALLIANCE_CHECK_INTERVAL_SECONDS)
     async def cleanup_dead_alliances(self):
-        # Runs for every server regardless of auto-sync setting, since
-        # this is basic data hygiene, not the ally-tracking feature. If
-        # an alliance was deleted or merged in-game, it no longer
-        # resolves by ID, and it's dropped from whatever bloc(s) it was
-        # in, in any server, manually added or not.
-        try:
-            rows = await database.list_coalitions(0, None) if False else None
-        except Exception:
-            rows = None
+        # Runs for every server. If an alliance was deleted or merged
+        # in-game, it no longer resolves by ID, and it's dropped from
+        # whatever bloc(s) it was in after 3 consecutive failed checks.
         try:
             configs = await database.get_all_alerts_configs()
             checked: dict[int, bool] = {}
@@ -601,67 +489,6 @@ class Coalitions(commands.Cog):
     @cleanup_dead_alliances.before_loop
     async def before_cleanup(self):
         await self.bot.wait_until_ready()
-
-    @tasks.loop(seconds=TREATY_SYNC_INTERVAL_SECONDS)
-    async def sync_treaties(self):
-        try:
-            configs = await database.get_all_alerts_configs()
-            for config in configs:
-                alliance_id = config.get("alliance_id")
-                if not alliance_id:
-                    continue
-                if not config.get("auto_sync_treaties"):
-                    continue  # respect /bloc autosync (default is off)
-                await self._sync_guild_treaties(config["guild_id"], alliance_id)
-        except Exception as e:
-            print(f"[coalitions] treaty sync error: {e}")
-
-    @sync_treaties.before_loop
-    async def before_sync(self):
-        await self.bot.wait_until_ready()
-
-    async def _sync_guild_treaties(self, guild_id: int, alliance_id: int):
-        # Real ally-tier pacts grant DNR protection as ALLIES. Extension
-        # and offshore treaties are a different relationship and go to
-        # EXTENSION. NAP is not a full ally but we still won't raid
-        # them, so it goes to DNR.
-        ALLY_TYPES = {"ODP", "ODOAP", "MDP", "MDOAP", "PROTECTORATE"}
-        EXTENSION_TYPES = {"EXTENSION", "OFFSHORE"}
-        DNR_TYPES = {"NAP"}
-
-        treaties = await self.bot.pw_client.get_alliance_treaties(alliance_id)
-
-        def bloc_for(ttype: str) -> str | None:
-            ttype = (ttype or "").upper()
-            if ttype in ALLY_TYPES:
-                return "ALLIES"
-            if ttype in EXTENSION_TYPES:
-                return "EXTENSION"
-            if ttype in DNR_TYPES:
-                return "DNR"
-            return None
-
-        current_by_bloc: dict[str, set[int]] = {"ALLIES": set(), "EXTENSION": set(), "DNR": set()}
-        for t in treaties:
-            bloc = bloc_for(t.get("treaty_type"))
-            if bloc:
-                current_by_bloc[bloc].add(t["other_alliance_id"])
-
-        for t in treaties:
-            bloc = bloc_for(t.get("treaty_type"))
-            if not bloc:
-                continue
-            already_present = await database.is_alliance_in_bloc(guild_id, t["other_alliance_id"], bloc)
-            if not already_present:
-                await database.add_coalition_alliance(
-                    guild_id, t["other_alliance_id"], t["other_alliance_name"], bloc, auto_synced=True
-                )
-
-        for bloc, current_ids in current_by_bloc.items():
-            existing = await database.list_coalitions(guild_id, bloc)
-            for row in existing:
-                if row.get("auto_synced") and row["alliance_id"] not in current_ids:
-                    await database.remove_coalition_alliance(guild_id, row["alliance_id"], bloc)
 
 
 async def setup(bot: commands.Bot):
