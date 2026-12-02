@@ -1,8 +1,8 @@
 """
 Evergreen MILCOM Bot — entry point.
 
-This replacement only adds the Federal Sphere cog to the existing startup
-list. Existing cogs and startup behavior are preserved.
+Each cog is loaded in its own try/except so one broken cog is logged
+instead of crashing the whole bot into a restart loop.
 """
 import asyncio
 import logging
@@ -48,6 +48,7 @@ INITIAL_COGS = (
     "cogs.reminders",
     "cogs.tickets",
     "cogs.audit",
+    "cogs.cleanup_timer",
 )
 
 
@@ -63,12 +64,11 @@ class EvergreenBot(commands.Bot):
         self.http_session = aiohttp.ClientSession()
         self.pw_client = PWApiClient(self.http_session)
         for cog in INITIAL_COGS:
-            await self.load_extension(cog)
-            log.info("Loaded cog: %s", cog)
-        try:
-            await self.load_extension("cogs.cleanup_timer")
-        except Exception:
-            log.exception("cleanup_timer failed to load")
+            try:
+                await self.load_extension(cog)
+                log.info("Loaded cog: %s", cog)
+            except Exception:
+                log.exception("FAILED to load cog %s (continuing without it)", cog)
         if TEST_GUILD:
             # Put all app commands on this guild only
             self.tree.copy_global_to(guild=TEST_GUILD)

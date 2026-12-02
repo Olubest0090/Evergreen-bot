@@ -1,8 +1,12 @@
 """
 Manual War Room commands requested by Kali.
 
-/warroom open   — paste an enemy nation link/ID → create channel, pick 3 members, ping + DM them
-/warroom mass   — paste an enemy alliance → auto-assign members (max 2 wars each), create multiple rooms
+/manualwar open — paste an enemy nation link/ID → create channel, pick 3 members, ping + DM them
+/manualwar mass — paste an enemy alliance → auto-assign members (max 2 wars each), create multiple rooms
+
+The group is named "manualwar" (not "warroom") because cogs/warroom.py already
+owns the top-level /warroom group; two groups with the same name raise
+CommandAlreadyRegistered and crash the bot on startup.
 
 This lives in its own cog so it doesn't interfere with the existing auto warroom system.
 """
@@ -118,13 +122,13 @@ class ManualWarroom(commands.Cog):
         self.bot = bot
 
     warroom_group = app_commands.Group(
-        name="warroom",
+        name="manualwar",
         description="Manual war room tools",
         default_permissions=discord.Permissions(manage_channels=True),
     )
 
     # ------------------------------------------------------------------
-    # /warroom open  (single enemy nation)
+    # /manualwar open  (single enemy nation)
     # ------------------------------------------------------------------
 
     @warroom_group.command(
@@ -288,7 +292,7 @@ class ManualWarroom(commands.Cog):
         )
 
     # ------------------------------------------------------------------
-    # /warroom mass  (entire enemy alliance)
+    # /manualwar mass  (entire enemy alliance)
     # ------------------------------------------------------------------
 
     @warroom_group.command(
