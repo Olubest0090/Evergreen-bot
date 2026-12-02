@@ -16,13 +16,24 @@ from cogs.counter import COUNTER_MAX_INACTIVE_HOURS, qualifies, military_total, 
 from utils.formatting import format_duration, military_line, nation_block
 from utils.spy_suspects import find_possible_spy_suspects
 from utils.spy_alerts import handle_espionage_check
-from utils.pw_spy import probe_spy_counters, describe_spy_probe
+from utils.pw_spy import (
+    DEFAULT_SPIES_USED,
+    describe_spy_odds,
+    describe_spy_probe,
+    probe_spy_counters,
+)
 
 CHANNEL_TYPE_CHOICES = [
     app_commands.Choice(name="Defensive Wars", value="defense_channel_id"),
     app_commands.Choice(name="Offensive Wars", value="offensive_channel_id"),
     app_commands.Choice(name="Espionage", value="espionage_channel_id"),
     app_commands.Choice(name="MA Notifications", value="ma_notify_channel_id"),
+]
+
+SPY_SAFETY_CHOICES = [
+    app_commands.Choice(name="Extremely Covert", value="covert"),
+    app_commands.Choice(name="Normal Precautions", value="normal"),
+    app_commands.Choice(name="Quick and Dirty", value="quick"),
 ]
 
 POLL_INTERVAL_SECONDS = 90
@@ -116,24 +127,6 @@ class Alerts(commands.Cog):
         await interaction.response.send_message(
             embed=embeds.success(
                 "Alert Channel Set", f"**{alert_type.name}** alerts will now be posted in {channel.mention}."
-            )
-        )
-
-    @alerts_group.command(name="includeallies", description="Include ALLIES-bloc alliances in this server's war/espionage alerts")
-    @app_commands.describe(enabled="If true, alerts here cover Evergreen + every alliance in the ALLIES bloc")
-    async def include_allies(self, interaction: discord.Interaction, enabled: bool):
-        config = await database.get_alerts_config(interaction.guild_id) or {}
-        alliance_id = config.get("alliance_id")
-        if not alliance_id:
-            await interaction.response.send_message(
-                embed=embeds.error("No Alliance Set", "Set one first with /alerts alliance."), ephemeral=True
-            )
-            return
-        await database._upsert_alerts_config(interaction.guild_id, include_allied_alliances=enabled)
-        await interaction.response.send_message(
-            embed=embeds.success(
-                "Setting Updated",
-                f"This server's war/espionage alerts will {'now cover Evergreen + the ALLIES bloc' if enabled else 'now cover Evergreen only'}.",
             )
         )
 
@@ -394,14 +387,34 @@ class Alerts(commands.Cog):
             embed=embeds.info("Alert Configuration", "\n".join(lines))
         )
 
-    @alerts_group.command(name="spykills", description="Test whether the API shows a nation's spy kill/loss counters")
-    @app_commands.describe(nation_id="Politics & War nation ID to test")
-    async def spykills(self, interaction: discord.Interaction, nation_id: int):
+    @alerts_group.command(
+        name="spykills",
+        description="Spy info for a nation: spy count, odds per operation, and spy kill/loss counters",
+    )
+    @app_commands.choices(safety=SPY_SAFETY_CHOICES)
+    @app_commands.describe(
+        nation_id="Politics & War nation ID to check",
+        spies_used="How many of your spies to use for the odds (default 60)",
+        safety="Safety level for the odds (default Extremely Covert)",
+    )
+    async def spykills(
+        self,
+        interaction: discord.Interaction,
+        nation_id: int,
+        spies_used: app_commands.Range[int, 1, 60] = DEFAULT_SPIES_USED,
+        safety: app_commands.Choice[str] | None = None,
+    ):
         await interaction.response.defer(ephemeral=True)
+        safety_value = safety.value if safety else "covert"
         try:
             result = await probe_spy_counters(self.bot.pw_client, nation_id)
+            sections = []
+            odds_text = describe_spy_odds(result.get("base"), spies_used, safety_value)
+            if odds_text:
+                sections.append(odds_text)
+            sections.append(describe_spy_probe(result))
             await interaction.followup.send(
-                embed=embeds.info("Spy Counter Test", describe_spy_probe(result)[:3500]),
+                embed=embeds.info("Spy Counter Test", "\n\n".join(sections)[:3500]),
                 ephemeral=True,
             )
         except Exception as e:
