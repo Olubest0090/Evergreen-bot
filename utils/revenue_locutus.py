@@ -163,6 +163,13 @@ async def compute_revenue_locutus(nation: dict, session) -> dict:
     net_money = result.total[R.MONEY]
     converted = net_money + sum(net[k] * prices.get(k, 0.0) for k in DISPLAY_KEYS)
 
+    st = result.stats
+    if st:
+        notes.insert(0, (
+            f"{st['cities']} cities, population {st['population']:,}, avg commerce {st['avg_commerce']:.0f}, "
+            f"crime {st['avg_crime']:.1f}%, disease {st['avg_disease']:.1f}%, pollution {st['avg_pollution']:.0f}, "
+            f"infra {st['avg_infra']:,.0f}, land {st['avg_land']:,.0f}, powered {st['powered']}/{st['cities']}, "
+            f"income modifier x{result.gross_modifier + result.treasure_bonus_pct:.4f}"))
     notes.append("military research upkeep not included")
     return {
         "production": production,
@@ -179,5 +186,6 @@ async def compute_revenue_locutus(nation: dict, session) -> dict:
         "treasure_bonus_pct": result.treasure_bonus_pct,
         "rads": result.rads,
         "engine": "locutus",
+        "stats": st,
         "notes": notes,
     }

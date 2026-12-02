@@ -12,7 +12,7 @@ from typing import Optional
 
 from utils.pw_revenue import military, nation
 from utils.pw_revenue import resources as R
-from utils.pw_revenue.city import City
+from utils.pw_revenue.city import City, calc_metrics
 from utils.pw_revenue.continent import Continent
 from utils.pw_revenue.profit import city_profit, new_buffer, nuke_pollution
 
@@ -70,6 +70,7 @@ class RevenueResult:
     num_cities: int
     income: float = 0.0               # citizen tax income (before any upkeep)
     produced: list = field(default_factory=list)   # gross output of resource buildings
+    stats: dict = field(default_factory=dict)      # city summary for the "details" line
     notes: list = field(default_factory=list)
 
 
@@ -106,6 +107,23 @@ def compute_nation_revenue(data: dict, *, now_ms: Optional[float] = None, turns:
 
     trade = float(data.get("color_turn_bonus") or 0) * turns * (gross + treasure)
 
+    stats = {}
+    if cities:
+        all_metrics = [calc_metrics(c, has_project) for c, _ in cities]
+        n = len(cities)
+        stats = {
+            "cities": n,
+            "population": sum(m.population for m in all_metrics),
+            "avg_commerce": sum(m.commerce for m in all_metrics) / n,
+            "avg_crime": sum(m.crime for m in all_metrics) / n,
+            "avg_disease": sum(m.disease for m in all_metrics) / n,
+            "avg_pollution": sum(m.pollution for m in all_metrics) / n,
+            "avg_infra": sum(c.infra for c, _ in cities) / n,
+            "avg_land": sum(c.land for c, _ in cities) / n,
+            "avg_age_days": sum(c.age_days for c, _ in cities) / n,
+            "powered": sum(1 for c, p in cities if (p is not False) and c.powered_infra >= c.infra),
+        }
+
     mil_buf = new_buffer()
     factor = nation.military_upkeep_factor(policy, gsa, bda) * turns / 12
     military.add_all_upkeep(mil_buf, data.get("units") or {}, bool(data.get("at_war")), -factor)
@@ -114,4 +132,4 @@ def compute_nation_revenue(data: dict, *, now_ms: Optional[float] = None, turns:
     total[R.MONEY] += trade
     return RevenueResult(total=total, cities=city_buf, military=mil_buf, trade_bonus=trade,
                          gross_modifier=gross, treasure_bonus_pct=treasure, rads=rads, num_cities=num_cities,
-                         income=details["income"], produced=details["produced"])
+                         income=details["income"], produced=details["produced"], stats=stats)

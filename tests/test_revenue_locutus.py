@@ -199,6 +199,15 @@ def test_new_compute_revenue_falls_back_to_the_old_estimate_with_a_note():
     assert ok["engine"] == "locutus"
 
 
+def test_a_city_summary_line_is_shown_first():
+    r = run(FakeSession())
+    first = r["notes"][0]
+    assert first.startswith("2 cities, population ") and "avg commerce" in first and "powered 2/2" in first
+    assert "income modifier x1.0100" in first
+    assert r["stats"]["population"] > 0 and r["stats"]["cities"] == 2
+    assert r["notes"][-1] == "military research upkeep not included"
+
+
 def test_the_button_text_patch_is_in_place():
     text = open(os.path.join(os.path.dirname(__file__), "..", "cogs", "link.py"), encoding="utf-8").read()
     assert "Building Upkeep" in text and "result.get(\"notes\")" in text
