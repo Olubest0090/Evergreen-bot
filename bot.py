@@ -49,6 +49,7 @@ INITIAL_COGS = (
     "cogs.tickets",
     "cogs.audit",
     "cogs.cleanup_timer",
+    "cogs.source",
 )
 
 

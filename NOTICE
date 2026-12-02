@@ -1,0 +1,40 @@
+Evergreen MILCOM bot
+====================
+
+This program is licensed under the GNU Affero General Public License, version 3
+(see the LICENSE file). Anyone who interacts with the bot over a network can get its
+complete source code at https://github.com/Olubest0090/Evergreen-bot (also via the
+/source command in Discord).
+
+Third-party code
+----------------
+
+The revenue calculation (utils/pw_revenue/ and utils/revenue_locutus.py) is a Python
+port of code from Locutus, https://github.com/xdnw/locutus
+Copyright (c) xdnw and contributors, licensed under the GNU AGPL v3.
+
+Locutus files that were ported (Java -> Python), and where they went:
+
+  apiv1/enums/ResourceType.java                   -> utils/pw_revenue/resources.py
+  apiv1/enums/Continent.java                      -> utils/pw_revenue/continent.py
+  apiv1/enums/city/building/Buildings.java        -> utils/pw_revenue/buildings.py
+  apiv1/enums/city/building/imp/ABuilding.java,
+    AResourceBuilding.java, APowerBuilding.java,
+    ACommerceBuilding.java, FarmBuilding.java,
+    BuildingBuilder.java                          -> utils/pw_revenue/buildings.py
+  apiv1/enums/city/JavaCity.java (Metrics)        -> utils/pw_revenue/city.py
+  util/PW.java (City.profit, getNukePollution,
+    getRevenue)                                   -> utils/pw_revenue/profit.py
+  apiv1/enums/MilitaryUnit.java (upkeep)          -> utils/pw_revenue/military.py
+  db/entities/DBNation.java (getGrossModifier,
+    getMilitaryUpkeepFactor, getRads,
+    getTreasureBonusPct)                          -> utils/pw_revenue/nation.py
+  apiv1/enums/NationColor.java (trade bonus)      -> utils/revenue_locutus.py
+
+Changes made to the ported code:
+  - Translated from Java to Python; formulas and constants are kept the same.
+  - Military research upkeep reductions (MilitaryUnit.addUpkeep / Research) are NOT
+    applied, because the way Locutus wires them looked inconsistent; see
+    utils/pw_revenue/military.py.
+  - Data comes from the Politics & War API v3 directly (utils/revenue_locutus.py)
+    instead of Locutus's database.

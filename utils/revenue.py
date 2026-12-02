@@ -134,7 +134,7 @@ def _food_consumption_for_city(base_pop: float, age_days: float) -> float:
     return (base_pop ** 2 / 125_000_000) + (((base_pop * age_modifier) - base_pop) / 850)
 
 
-async def compute_revenue(nation: dict, session) -> dict:
+async def _legacy_compute_revenue(nation: dict, session) -> dict:
     cities = nation.get("cities") or []
 
     has_mass_irrigation = bool(nation.get("mass_irrigation"))
@@ -239,3 +239,17 @@ async def compute_revenue(nation: dict, session) -> dict:
         "converted_total": converted_total,
         "at_war": at_war,
     }
+
+
+async def compute_revenue(nation: dict, session) -> dict:
+    """Revenue for /whois. Uses the Locutus-derived engine (utils/revenue_locutus.py); if its
+    data fetch fails, falls back to the older estimate and says so in result["notes"]."""
+    try:
+        from utils.revenue_locutus import compute_revenue_locutus
+        return await compute_revenue_locutus(nation, session)
+    except Exception as e:
+        print(f"[revenue] Locutus engine failed, using the legacy estimate: {e}")
+        result = await _legacy_compute_revenue(nation, session)
+        result["engine"] = "legacy"
+        result["notes"] = [f"approximate fallback estimate, the full calculation failed: {str(e)[:80]}"]
+        return result

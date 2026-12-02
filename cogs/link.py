@@ -301,17 +301,24 @@ class WhoisView(View):
             def fmt(d):
                 return ", ".join(f"{k.upper()}={v:,.2f}" for k, v in d.items())
 
-            text = (
-                f"**Production:**\n```\n{fmt(result['production'])}\n```\n"
-                f"**Consumption:**\n```\n{fmt({k: -v for k, v in result['consumption'].items()})}\n```\n"
-                f"**Net Resources:**\n```\n{fmt(result['net'])}\n```\n"
-                f"**Gross City Income:** ${result['gross_money']:,.2f}\n"
-                f"**Military Upkeep:** ${result['military_money']:,.2f}\n"
-                f"**Trade Bonus:** ${result['trade_bonus']:,.2f}\n"
-                f"**Net Money:** ${result['net_money']:,.2f}\n\n"
-                f"**Converted Total:** ${result['converted_total']:,.2f}\n"
-                f"*({'at war' if result['at_war'] else 'peacetime'} soldier food rate applied)*"
-            )
+            parts = [
+                f"**Production:**\n```\n{fmt(result['production'])}\n```\n",
+                f"**Consumption:**\n```\n{fmt({k: -v for k, v in result['consumption'].items()})}\n```\n",
+                f"**Net Resources:**\n```\n{fmt(result['net'])}\n```\n",
+                f"**Gross City Income:** ${result['gross_money']:,.2f}\n",
+            ]
+            if "building_upkeep" in result:
+                parts.append(f"**Building Upkeep:** ${result['building_upkeep']:,.2f}\n")
+            parts += [
+                f"**Military Upkeep:** ${result['military_money']:,.2f}\n",
+                f"**Trade Bonus:** ${result['trade_bonus']:,.2f}\n",
+                f"**Net Money:** ${result['net_money']:,.2f}\n\n",
+                f"**Converted Total:** ${result['converted_total']:,.2f}\n",
+                f"*({'at war' if result['at_war'] else 'peacetime'} soldier food rate applied)*",
+            ]
+            if result.get("notes"):
+                parts.append("\n*" + "; ".join(result["notes"]) + "*")
+            text = "".join(parts)
             embed = embeds.info("Nation Revenue", text)
             await interaction.followup.send(embed=embed, ephemeral=True)
         except Exception as e:
