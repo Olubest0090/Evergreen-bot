@@ -38,6 +38,7 @@ INITIAL_COGS = (
     "cogs.alerts",
     "cogs.coalitions",
     "cogs.warroom",
+    "cogs.manual_warroom",
     "cogs.counter",
     "cogs.raid",
     "cogs.ai",
