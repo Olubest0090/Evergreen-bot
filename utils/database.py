@@ -6,6 +6,7 @@ raw Postgres driver — no C extensions to compile, works fine on Termux.
 """
 
 import os
+import time
 import aiohttp
 
 _session: aiohttp.ClientSession | None = None
@@ -94,7 +95,7 @@ async def get_all_alerts_configs() -> list[dict]:
 
 # ---- nation_links (Phase 2) ----
 
-async def link_nation(guild_id: int, discord_user_id: int, nation_id: int) -> None:
+async def _link_nation_raw(guild_id: int, discord_user_id: int, nation_id: int) -> None:
     url = f"{_base_url}/rest/v1/nation_links?on_conflict=discord_user_id"
     payload = {"discord_user_id": discord_user_id, "nation_id": nation_id, "guild_id": guild_id}
     headers = {"Prefer": "resolution=merge-duplicates,return=minimal"}
@@ -103,7 +104,7 @@ async def link_nation(guild_id: int, discord_user_id: int, nation_id: int) -> No
             raise RuntimeError(f"Supabase error {resp.status}: {await resp.text()}")
 
 
-async def unlink_nation(discord_user_id: int) -> None:
+async def _unlink_nation_raw(discord_user_id: int) -> None:
     url = f"{_base_url}/rest/v1/nation_links"
     params = {"discord_user_id": f"eq.{discord_user_id}"}
     async with _session.delete(url, params=params) as resp:
@@ -119,7 +120,7 @@ async def get_nation_for_user(discord_user_id: int) -> int | None:
         return data[0]["nation_id"] if data else None
 
 
-async def get_discord_id_for_nation(nation_id: int) -> int | None:
+async def _get_discord_id_for_nation_raw(nation_id: int) -> int | None:
     url = f"{_base_url}/rest/v1/nation_links"
     params = {"nation_id": f"eq.{nation_id}", "select": "discord_user_id"}
     async with _session.get(url, params=params) as resp:
@@ -135,7 +136,7 @@ async def get_discord_id_for_nation(nation_id: int) -> int | None:
 # guild's poll runs first silently suppresses alerts for every other
 # guild watching the same war.
 
-async def is_war_alerted(guild_id: int, war_id: int, field: str) -> bool:
+async def _is_war_alerted_raw(guild_id: int, war_id: int, field: str) -> bool:
     url = f"{_base_url}/rest/v1/seen_wars"
     params = {"guild_id": f"eq.{guild_id}", "war_id": f"eq.{war_id}", "select": field}
     async with _session.get(url, params=params) as resp:
@@ -143,7 +144,7 @@ async def is_war_alerted(guild_id: int, war_id: int, field: str) -> bool:
         return bool(data and data[0].get(field))
 
 
-async def mark_war_alerted(guild_id: int, war_id: int, field: str) -> None:
+async def _mark_war_alerted_raw(guild_id: int, war_id: int, field: str) -> None:
     url = f"{_base_url}/rest/v1/seen_wars?on_conflict=guild_id,war_id"
     payload = {"guild_id": guild_id, "war_id": war_id, field: True}
     headers = {"Prefer": "resolution=merge-duplicates,return=minimal"}
@@ -157,7 +158,7 @@ async def mark_war_alerted(guild_id: int, war_id: int, field: str) -> None:
 # tracked separately per guild, or the second guild to poll never sees
 # a delta because the first guild already updated the stored count.
 
-async def get_last_spies(guild_id: int, nation_id: int) -> int | None:
+async def _get_last_spies_raw(guild_id: int, nation_id: int) -> int | None:
     url = f"{_base_url}/rest/v1/nation_spy_tracking"
     params = {"guild_id": f"eq.{guild_id}", "nation_id": f"eq.{nation_id}", "select": "last_known_spies"}
     async with _session.get(url, params=params) as resp:
@@ -165,7 +166,7 @@ async def get_last_spies(guild_id: int, nation_id: int) -> int | None:
         return data[0]["last_known_spies"] if data else None
 
 
-async def set_last_spies(guild_id: int, nation_id: int, spies: int) -> None:
+async def _set_last_spies_raw(guild_id: int, nation_id: int, spies: int) -> None:
     url = f"{_base_url}/rest/v1/nation_spy_tracking?on_conflict=guild_id,nation_id"
     payload = {"guild_id": guild_id, "nation_id": nation_id, "last_known_spies": spies}
     headers = {"Prefer": "resolution=merge-duplicates,return=minimal"}
@@ -176,7 +177,7 @@ async def set_last_spies(guild_id: int, nation_id: int, spies: int) -> None:
 
 # ---- dnr_settings (Phase 3) ----
 
-async def set_dnr_top_x(guild_id: int, top_x: int) -> None:
+async def _set_dnr_top_x_raw(guild_id: int, top_x: int) -> None:
     url = f"{_base_url}/rest/v1/dnr_settings?on_conflict=guild_id"
     payload = {"guild_id": guild_id, "top_x": top_x}
     headers = {"Prefer": "resolution=merge-duplicates,return=minimal"}
@@ -185,7 +186,7 @@ async def set_dnr_top_x(guild_id: int, top_x: int) -> None:
             raise RuntimeError(f"Supabase error {resp.status}: {await resp.text()}")
 
 
-async def get_dnr_top_x(guild_id: int) -> int:
+async def _get_dnr_top_x_raw(guild_id: int) -> int:
     url = f"{_base_url}/rest/v1/dnr_settings"
     params = {"guild_id": f"eq.{guild_id}", "select": "top_x"}
     async with _session.get(url, params=params) as resp:
@@ -195,7 +196,7 @@ async def get_dnr_top_x(guild_id: int) -> int:
 
 # ---- coalitions (Phase 3) ----
 
-async def add_coalition_alliance(
+async def _add_coalition_alliance_raw(
     guild_id: int, alliance_id: int, alliance_name: str, bloc_type: str, auto_synced: bool = False
 ) -> None:
     url = f"{_base_url}/rest/v1/coalitions?on_conflict=guild_id,alliance_id,bloc_type"
@@ -212,7 +213,7 @@ async def add_coalition_alliance(
             raise RuntimeError(f"Supabase error {resp.status}: {await resp.text()}")
 
 
-async def remove_coalition_alliance(guild_id: int, alliance_id: int, bloc_type: str) -> None:
+async def _remove_coalition_alliance_raw(guild_id: int, alliance_id: int, bloc_type: str) -> None:
     url = f"{_base_url}/rest/v1/coalitions"
     params = {
         "guild_id": f"eq.{guild_id}",
@@ -224,7 +225,7 @@ async def remove_coalition_alliance(guild_id: int, alliance_id: int, bloc_type: 
             raise RuntimeError(f"Supabase error {resp.status}: {await resp.text()}")
 
 
-async def list_coalitions(guild_id: int, bloc_type: str | None = None) -> list[dict]:
+async def _list_coalitions_raw(guild_id: int, bloc_type: str | None = None) -> list[dict]:
     url = f"{_base_url}/rest/v1/coalitions"
     params = {"guild_id": f"eq.{guild_id}", "select": "*"}
     if bloc_type:
@@ -233,7 +234,7 @@ async def list_coalitions(guild_id: int, bloc_type: str | None = None) -> list[d
         return await resp.json()
 
 
-async def clear_auto_synced_coalitions(guild_id: int) -> int:
+async def _clear_auto_synced_coalitions_raw(guild_id: int) -> int:
     """Deletes every coalition row for this guild that was added by the
     treaty sync (auto_synced = true), across all bloc types. Manually
     added entries are untouched. Returns how many rows were removed."""
@@ -250,7 +251,7 @@ async def clear_auto_synced_coalitions(guild_id: int) -> int:
             return 0
 
 
-async def is_alliance_in_bloc(guild_id: int, alliance_id: int, bloc_type: str) -> bool:
+async def _is_alliance_in_bloc_raw(guild_id: int, alliance_id: int, bloc_type: str) -> bool:
     url = f"{_base_url}/rest/v1/coalitions"
     params = {
         "guild_id": f"eq.{guild_id}",
@@ -304,7 +305,7 @@ async def get_warroom_settings(guild_id: int) -> dict | None:
 # each have a war room for the same enemy nation, and each server's
 # room needs its own independent "have I posted this attack yet" state.
 
-async def is_attack_seen(guild_id: int, attack_id: int) -> bool:
+async def _is_attack_seen_raw(guild_id: int, attack_id: int) -> bool:
     url = f"{_base_url}/rest/v1/seen_attacks"
     params = {"guild_id": f"eq.{guild_id}", "attack_id": f"eq.{attack_id}", "select": "attack_id"}
     async with _session.get(url, params=params) as resp:
@@ -312,7 +313,7 @@ async def is_attack_seen(guild_id: int, attack_id: int) -> bool:
         return bool(data)
 
 
-async def mark_attack_seen(guild_id: int, attack_id: int) -> None:
+async def _mark_attack_seen_raw(guild_id: int, attack_id: int) -> None:
     url = f"{_base_url}/rest/v1/seen_attacks?on_conflict=guild_id,attack_id"
     payload = {"guild_id": guild_id, "attack_id": attack_id}
     headers = {"Prefer": "resolution=merge-duplicates,return=minimal"}
@@ -455,7 +456,7 @@ async def delete_war_room(guild_id: int, enemy_nation_id: int) -> None:
 
 # ---- war_room_participants (Phase 4) ----
 
-async def add_room_participant(channel_id: int, discord_user_id: int) -> None:
+async def _add_room_participant_raw(channel_id: int, discord_user_id: int) -> None:
     url = f"{_base_url}/rest/v1/war_room_participants?on_conflict=channel_id,discord_user_id"
     payload = {"channel_id": channel_id, "discord_user_id": discord_user_id}
     headers = {"Prefer": "resolution=merge-duplicates,return=minimal"}
@@ -464,7 +465,7 @@ async def add_room_participant(channel_id: int, discord_user_id: int) -> None:
             raise RuntimeError(f"Supabase error {resp.status}: {await resp.text()}")
 
 
-async def is_room_participant(channel_id: int, discord_user_id: int) -> bool:
+async def _is_room_participant_raw(channel_id: int, discord_user_id: int) -> bool:
     url = f"{_base_url}/rest/v1/war_room_participants"
     params = {
         "channel_id": f"eq.{channel_id}",
@@ -535,3 +536,234 @@ async def list_ai_knowledge(guild_id: int, limit: int = 40) -> list[dict]:
         if resp.status != 200:
             return []
         return await resp.json()
+
+
+# ======================================================================
+# egress-reduction layer (added by egress_patch.py)
+#
+# The bot polls Supabase every 90-120 s and used to run one REST request
+# per war / nation / alliance on every cycle. The wrappers below keep the
+# SAME public names and return values, but answer repeat reads from memory.
+#
+# Rules that keep behaviour identical:
+#   * "already alerted / already seen / already a participant" answers are
+#     cached only when TRUE, so a cache can never hide a new alert.
+#   * every write goes through to Supabase first, then updates/clears cache.
+#   * short TTLs bound staleness if a row is edited outside the bot.
+#   * a restart empties every cache (it only costs a few extra reads).
+# ======================================================================
+
+_TTL_COALITIONS = 300      # seconds
+_TTL_DNR = 300
+_TTL_LINK_POS = 600
+_TTL_LINK_NEG = 60
+_TTL_PARTICIPANT = 1800
+_MAX_ENTRIES = 50000
+
+_coalition_cache: dict = {}      # guild_id -> (ts, rows)
+_dnr_cache: dict = {}            # guild_id -> (ts, top_x)
+_link_cache: dict = {}           # nation_id -> (ts, discord_id | None)
+_participant_cache: dict = {}    # (channel_id, user_id) -> expiry
+_alerted_true: set = set()       # (guild_id, war_id, field)
+_attack_seen_true: set = set()   # (guild_id, attack_id)
+_spy_cache: dict = {}            # (guild_id, nation_id) -> last known spies
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _remember(bucket: set, key) -> None:
+    if len(bucket) >= _MAX_ENTRIES:
+        bucket.clear()
+    bucket.add(key)
+
+
+# ---- coalitions + DNR top-X ----
+
+async def _guild_coalition_rows(guild_id: int) -> list:
+    gid = _as_int(guild_id)
+    hit = _coalition_cache.get(gid)
+    if hit and _now() - hit[0] < _TTL_COALITIONS:
+        return hit[1]
+    rows = await _list_coalitions_raw(guild_id, None)
+    if not isinstance(rows, list):
+        if hit:  # database hiccup: keep serving the last good copy
+            return hit[1]
+        raise RuntimeError(f"Could not load coalitions: {str(rows)[:200]}")
+    _coalition_cache[gid] = (_now(), rows)
+    return rows
+
+
+async def list_coalitions(guild_id: int, bloc_type: str | None = None) -> list[dict]:
+    rows = await _guild_coalition_rows(guild_id)
+    if bloc_type:
+        rows = [r for r in rows if r.get("bloc_type") == bloc_type]
+    return [dict(r) for r in rows]
+
+
+async def is_alliance_in_bloc(guild_id: int, alliance_id: int, bloc_type: str) -> bool:
+    rows = await _guild_coalition_rows(guild_id)
+    aid = _as_int(alliance_id)
+    return any(
+        r.get("bloc_type") == bloc_type and _as_int(r.get("alliance_id")) == aid
+        for r in rows
+    )
+
+
+async def add_coalition_alliance(
+    guild_id: int, alliance_id: int, alliance_name: str, bloc_type: str, auto_synced: bool = False
+) -> None:
+    try:
+        await _add_coalition_alliance_raw(guild_id, alliance_id, alliance_name, bloc_type, auto_synced)
+    finally:
+        _coalition_cache.pop(_as_int(guild_id), None)
+
+
+async def remove_coalition_alliance(guild_id: int, alliance_id: int, bloc_type: str) -> None:
+    try:
+        await _remove_coalition_alliance_raw(guild_id, alliance_id, bloc_type)
+    finally:
+        _coalition_cache.pop(_as_int(guild_id), None)
+
+
+async def clear_auto_synced_coalitions(guild_id: int) -> int:
+    try:
+        return await _clear_auto_synced_coalitions_raw(guild_id)
+    finally:
+        _coalition_cache.pop(_as_int(guild_id), None)
+
+
+async def get_dnr_top_x(guild_id: int) -> int:
+    gid = _as_int(guild_id)
+    hit = _dnr_cache.get(gid)
+    if hit and _now() - hit[0] < _TTL_DNR:
+        return hit[1]
+    value = await _get_dnr_top_x_raw(guild_id)
+    _dnr_cache[gid] = (_now(), value)
+    return value
+
+
+async def set_dnr_top_x(guild_id: int, top_x: int) -> None:
+    try:
+        await _set_dnr_top_x_raw(guild_id, top_x)
+    finally:
+        _dnr_cache.pop(_as_int(guild_id), None)
+
+
+# ---- nation links (nation_id -> discord id) ----
+
+async def get_discord_id_for_nation(nation_id: int) -> int | None:
+    key = _as_int(nation_id)
+    if key is None:
+        return await _get_discord_id_for_nation_raw(nation_id)
+    hit = _link_cache.get(key)
+    if hit:
+        ttl = _TTL_LINK_POS if hit[1] is not None else _TTL_LINK_NEG
+        if _now() - hit[0] < ttl:
+            return hit[1]
+    value = await _get_discord_id_for_nation_raw(nation_id)
+    if len(_link_cache) >= 5000:
+        _link_cache.clear()
+    _link_cache[key] = (_now(), value)
+    return value
+
+
+async def link_nation(guild_id: int, discord_user_id: int, nation_id: int) -> None:
+    try:
+        await _link_nation_raw(guild_id, discord_user_id, nation_id)
+    finally:
+        _link_cache.clear()
+
+
+async def unlink_nation(discord_user_id: int) -> None:
+    try:
+        await _unlink_nation_raw(discord_user_id)
+    finally:
+        _link_cache.clear()
+
+
+# ---- seen_wars / seen_attacks (only TRUE answers are cached) ----
+
+async def is_war_alerted(guild_id: int, war_id: int, field: str) -> bool:
+    key = (_as_int(guild_id), _as_int(war_id), str(field))
+    if key in _alerted_true:
+        return True
+    result = await _is_war_alerted_raw(guild_id, war_id, field)
+    if result:
+        _remember(_alerted_true, key)
+    return result
+
+
+async def mark_war_alerted(guild_id: int, war_id: int, field: str) -> None:
+    await _mark_war_alerted_raw(guild_id, war_id, field)
+    _remember(_alerted_true, (_as_int(guild_id), _as_int(war_id), str(field)))
+
+
+async def is_attack_seen(guild_id: int, attack_id: int) -> bool:
+    key = (_as_int(guild_id), _as_int(attack_id))
+    if key in _attack_seen_true:
+        return True
+    result = await _is_attack_seen_raw(guild_id, attack_id)
+    if result:
+        _remember(_attack_seen_true, key)
+    return result
+
+
+async def mark_attack_seen(guild_id: int, attack_id: int) -> None:
+    await _mark_attack_seen_raw(guild_id, attack_id)
+    _remember(_attack_seen_true, (_as_int(guild_id), _as_int(attack_id)))
+
+
+# ---- spy baselines: write only when the count changed ----
+
+async def get_last_spies(guild_id: int, nation_id: int) -> int | None:
+    key = (_as_int(guild_id), _as_int(nation_id))
+    if key in _spy_cache:
+        return _spy_cache[key]
+    value = await _get_last_spies_raw(guild_id, nation_id)
+    if value is not None:
+        if len(_spy_cache) >= _MAX_ENTRIES:
+            _spy_cache.clear()
+        _spy_cache[key] = value
+    return value
+
+
+async def set_last_spies(guild_id: int, nation_id: int, spies: int) -> None:
+    key = (_as_int(guild_id), _as_int(nation_id))
+    if _spy_cache.get(key) == spies:
+        return  # database already holds this exact value
+    await _set_last_spies_raw(guild_id, nation_id, spies)
+    if len(_spy_cache) >= _MAX_ENTRIES:
+        _spy_cache.clear()
+    _spy_cache[key] = spies
+
+
+# ---- war room participants (only TRUE answers are cached) ----
+
+async def is_room_participant(channel_id: int, discord_user_id: int) -> bool:
+    key = (_as_int(channel_id), _as_int(discord_user_id))
+    expiry = _participant_cache.get(key)
+    if expiry and _now() < expiry:
+        return True
+    result = await _is_room_participant_raw(channel_id, discord_user_id)
+    if result:
+        if len(_participant_cache) >= 20000:
+            _participant_cache.clear()
+        _participant_cache[key] = _now() + _TTL_PARTICIPANT
+    return result
+
+
+async def add_room_participant(channel_id: int, discord_user_id: int) -> None:
+    await _add_room_participant_raw(channel_id, discord_user_id)
+    key = (_as_int(channel_id), _as_int(discord_user_id))
+    if len(_participant_cache) >= 20000:
+        _participant_cache.clear()
+    _participant_cache[key] = _now() + _TTL_PARTICIPANT

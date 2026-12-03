@@ -79,7 +79,7 @@ async def upsert_war(guild_id: int, alliance_id: int, alliance_name: str, war: d
         await _check(r)
 
 
-async def mark_war_alerted(guild_id: int, alliance_id: int, war_id: int, field: str):
+async def _mark_war_alerted_raw(guild_id: int, alliance_id: int, war_id: int, field: str):
     if field not in {"offensive_alerted","defensive_alerted"}:
         raise ValueError("Unsupported war alert field")
     from datetime import datetime, timezone
@@ -88,7 +88,7 @@ async def mark_war_alerted(guild_id: int, alliance_id: int, war_id: int, field: 
         await _check(r)
 
 
-async def was_war_alerted(guild_id: int, alliance_id: int, war_id: int, field: str) -> bool:
+async def _was_war_alerted_raw(guild_id: int, alliance_id: int, war_id: int, field: str) -> bool:
     async with database._session.get(_base()+"/sphere_wars",params={"guild_id":f"eq.{guild_id}","alliance_id":f"eq.{alliance_id}","war_id":f"eq.{war_id}","select":field}) as r:
         await _check(r,(200,))
         rows=await r.json()
@@ -131,3 +131,95 @@ async def find_recent_offensive_against(guild_id: int, nation_id: int, since_iso
         await _check(r, (200,))
         rows = await r.json()
         return rows[0] if rows else None
+
+
+# ======================================================================
+# egress-reduction layer (added by egress_patch.py)
+# ======================================================================
+import logging as _logging
+
+_log = _logging.getLogger("evergreen.sphere_db")
+_sphere_alerted_true: set = set()   # (guild_id, alliance_id, war_id, field) — TRUE answers only
+_SPHERE_MAX_ENTRIES = 50000
+
+
+def _sphere_key(guild_id, alliance_id, war_id, field):
+    try:
+        return (int(guild_id), int(alliance_id), int(war_id), str(field))
+    except (TypeError, ValueError):
+        return None
+
+
+async def was_war_alerted(guild_id: int, alliance_id: int, war_id: int, field: str) -> bool:
+    key = _sphere_key(guild_id, alliance_id, war_id, field)
+    if key is not None and key in _sphere_alerted_true:
+        return True
+    result = await _was_war_alerted_raw(guild_id, alliance_id, war_id, field)
+    if result and key is not None:
+        if len(_sphere_alerted_true) >= _SPHERE_MAX_ENTRIES:
+            _sphere_alerted_true.clear()
+        _sphere_alerted_true.add(key)
+    return result
+
+
+async def mark_war_alerted(guild_id: int, alliance_id: int, war_id: int, field: str):
+    await _mark_war_alerted_raw(guild_id, alliance_id, war_id, field)
+    key = _sphere_key(guild_id, alliance_id, war_id, field)
+    if key is not None:
+        if len(_sphere_alerted_true) >= _SPHERE_MAX_ENTRIES:
+            _sphere_alerted_true.clear()
+        _sphere_alerted_true.add(key)
+
+
+def _war_row(guild_id, alliance_id, alliance_name, war, now_iso):
+    attacker = war.get("attacker") or {}
+    defender = war.get("defender") or {}
+    return {
+        "guild_id": guild_id,
+        "alliance_id": alliance_id,
+        "alliance_name": alliance_name,
+        "war_id": war["id"],
+        "war_type": war.get("war_type"),
+        "turns_left": war.get("turns_left"),
+        "attacker_nation_id": attacker.get("id"),
+        "attacker_name": attacker.get("nation_name"),
+        "attacker_alliance_id": attacker.get("alliance_id"),
+        "defender_nation_id": defender.get("id"),
+        "defender_name": defender.get("nation_name"),
+        "defender_alliance_id": defender.get("alliance_id"),
+        "last_seen_at": now_iso,
+    }
+
+
+async def upsert_wars(guild_id: int, alliance_id: int, alliance_name: str, wars: list):
+    """Record every war of one alliance in ONE request instead of one per war.
+
+    Every war is still written every cycle, so last_seen_at stays fresh — the
+    counter detection relies on it to tell active wars from ended ones.
+    """
+    if not wars:
+        return
+    from datetime import datetime, timezone
+    now_iso = datetime.now(timezone.utc).isoformat()
+    rows = {}
+    for war in wars:
+        try:
+            rows[int(war["id"])] = _war_row(guild_id, alliance_id, alliance_name, war, now_iso)
+        except Exception:
+            _log.exception("Could not build sphere war row for %s", war.get("id"))
+    batch = list(rows.values())
+    url = _base() + "/sphere_wars?on_conflict=guild_id,alliance_id,war_id"
+    headers = _headers("resolution=merge-duplicates,return=minimal")
+    for start in range(0, len(batch), 100):
+        chunk = batch[start:start + 100]
+        try:
+            async with database._session.post(url, json=chunk, headers=headers) as r:
+                await _check(r)
+        except Exception:
+            _log.exception("Batched sphere war upsert failed; retrying one by one")
+            for row in chunk:
+                try:
+                    async with database._session.post(url, json=row, headers=headers) as r:
+                        await _check(r)
+                except Exception:
+                    _log.exception("Could not record sphere war %s", row.get("war_id"))

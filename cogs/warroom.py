@@ -685,8 +685,19 @@ class WarRoom(commands.Cog):
             by_enemy_wars.setdefault(enemy["id"], []).append((war, our_nation))
 
         created = 0
+        # egress_patch: one query for every room instead of one per enemy.
+        rooms_now = None
+        try:
+            loaded = await database.get_all_war_rooms(guild_id)
+            if isinstance(loaded, list):
+                rooms_now = {int(r["enemy_nation_id"]): r for r in loaded}
+        except Exception:
+            rooms_now = None
         for enemy_id, enemy in by_enemy.items():
-            room = await database.get_war_room(guild_id, enemy_id)
+            if rooms_now is not None:
+                room = rooms_now.get(int(enemy_id))
+            else:
+                room = await database.get_war_room(guild_id, enemy_id)
             if not room:
                 channel = await self._create_room_for_enemy(guild, guild_id, enemy, brackets)
                 created += 1

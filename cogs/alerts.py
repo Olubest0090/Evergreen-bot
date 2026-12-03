@@ -5,6 +5,7 @@ the background loop that polls the P&W API and posts those alerts.
 """
 
 import asyncio
+import time
 from datetime import datetime, timezone
 
 import discord
@@ -38,6 +39,9 @@ SPY_SAFETY_CHOICES = [
 
 POLL_INTERVAL_SECONDS = 90
 MAX_COUNTER_DMS = 5  # auto-counter DMs per new defensive war
+# egress_patch: when a guild's alert channel is unreachable, wait this long before trying again
+# (each retry costs several Supabase requests, and it used to happen every 90 s cycle).
+SEND_RETRY_PAUSE_SECONDS = 180
 
 
 def is_inactive(last_active_iso: str | None, days: int = 7) -> bool:
@@ -93,6 +97,7 @@ class Alerts(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._members_by_guild: dict = {}
+        self._send_fail_until: dict = {}  # (guild_id, side) -> monotonic time to retry
         self.poll_wars.start()
 
     def cog_unload(self):
@@ -439,6 +444,7 @@ class Alerts(commands.Cog):
             defense_count = sum(1 for w in wars if w.get("_side") == "defense")
             offense_count = sum(1 for w in wars if w.get("_side") == "offense")
 
+            self._send_fail_until.clear()  # a manual refresh retries right away
             await self._poll_guild(interaction.guild_id, config)
 
             await interaction.followup.send(
@@ -532,6 +538,9 @@ class Alerts(commands.Cog):
         war_id = war["id"]
         side = war.get("_side")
         position = war.get("_our_position") or "APPLICANT"
+        # egress_patch: skip a side whose channel was unreachable moments ago.
+        if time.monotonic() < self._send_fail_until.get((int(guild_id), side), 0.0):
+            return
 
         # Sphere Bloc only (servers that include allied alliances):
         # skip DEFENSIVE alerts for members inactive 7+ days. Not
@@ -550,7 +559,8 @@ class Alerts(commands.Cog):
                 return
             sent = await self._send_war_alert(guild_id, channel_id, war, side="defense", is_counter=is_counter)
             if not sent:
-                return  # channel unreachable this cycle, retry next time instead of marking as done
+                self._pause_sends(guild_id, side)
+                return  # channel unreachable; retry in a few minutes instead of marking as done
             await database.mark_war_alerted(guild_id, war_id, "alerted_defense")
             # A counter-attack is already being fought by one of our members, so
             # asking more members to counter it would be an error: no DMs.
@@ -587,8 +597,19 @@ class Alerts(commands.Cog):
                 guild_id, channel_id, war, side="offense", is_dnr_violation=is_violation
             )
             if not sent:
+                self._pause_sends(guild_id, side)
                 return
             await database.mark_war_alerted(guild_id, war_id, "alerted_offensive")
+
+    def _pause_sends(self, guild_id, side):
+        """Alert channel could not be reached: stop retrying every cycle for a few minutes."""
+        key = (int(guild_id), side)
+        if key not in self._send_fail_until:
+            print(
+                f"[alerts] guild {guild_id}: {side} alert channel is unreachable, so alerts are not "
+                f"being delivered. Retrying every {SEND_RETRY_PAUSE_SECONDS}s. Re-set it with /alerts config."
+            )
+        self._send_fail_until[key] = time.monotonic() + SEND_RETRY_PAUSE_SECONDS
 
     async def _send_war_alert(self, guild_id, channel_id, war, side, is_counter=False, is_dnr_violation=False):
         channel = await self._get_channel(channel_id)

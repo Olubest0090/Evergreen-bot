@@ -270,11 +270,11 @@ class Sphere(commands.Cog):
             except Exception:
                 log.exception("Could not retrieve sphere data for alliance %s",aid)
                 continue
-            for war in wars:
-                try:
-                    await sphere_db.upsert_war(guild_id,aid,alliance["alliance_name"],war)
-                except Exception:
-                    log.exception("Could not record sphere war %s",war.get("id"))
+            # egress_patch: one batched request per alliance instead of one per war.
+            try:
+                await sphere_db.upsert_wars(guild_id,aid,alliance["alliance_name"],wars)
+            except Exception:
+                log.exception("Could not record sphere wars for alliance %s",aid)
             snapshots.append((alliance,aid,members,wars))
 
         now_turn=current_turn()
