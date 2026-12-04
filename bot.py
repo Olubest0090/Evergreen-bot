@@ -50,6 +50,7 @@ INITIAL_COGS = (
     "cogs.audit",
     "cogs.cleanup_timer",
     "cogs.source",
+    "cogs.conflicts",
 )
 
 
