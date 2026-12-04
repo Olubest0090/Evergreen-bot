@@ -4,7 +4,7 @@ multiple Evergreen members are fighting the same enemy, they all land
 in the same room together. Categorized by the enemy's city count into
 admin-configured brackets. Skips wars where the enemy has been inactive
 7+ days. Every Evergreen member with an active war against that enemy
-gets channel access automatically.
+(offensive OR defensive) gets channel access automatically.
 
 /warroom bracket — configure city-count brackets (e.g. C1-5, C10,
 C20-30) to match your server's existing role naming.
@@ -15,6 +15,7 @@ C20-30) to match your server's existing role naming.
 
 import asyncio
 import re
+import time
 
 import discord
 from discord import app_commands
@@ -26,6 +27,9 @@ from utils.formatting import nation_block
 
 ATTACK_TRACK_INTERVAL_SECONDS = 120
 INACTIVITY_CUTOFF_DAYS = 7
+
+# After a failed attempt to give a member access, wait this long before retrying.
+GRANT_RETRY_SECONDS = 600
 
 # Names the bot gives war rooms: c12-enemyname (current) or enemyname-123456 (older)
 ROOM_NAME_RE = re.compile(r"^(c\d+-.+|.+-\d{5,})$")
@@ -304,6 +308,9 @@ class WarRoom(commands.Cog):
         # Remember war IDs per (guild, enemy) so we can still pull
         # Victory / Alliance Loot after the war leaves the active list.
         self._last_war_ids: dict[tuple[int, int], list[int]] = {}
+        # (channel_id, discord_user_id) -> monotonic time before which a failed
+        # access grant is not retried (keeps Discord API calls bounded).
+        self._grant_retry_after: dict[tuple[int, int], float] = {}
         self.warroom_loop.start()
 
     async def cog_load(self):
@@ -617,18 +624,45 @@ class WarRoom(commands.Cog):
                 return cat
         return await guild.create_category(name)
 
-    async def _grant_access(self, channel: discord.TextChannel, discord_user_id: int) -> None:
-        already = await database.is_room_participant(channel.id, discord_user_id)
-        if already:
-            return
-        member = channel.guild.get_member(discord_user_id)
-        if member:
+    async def _grant_access(self, channel: discord.TextChannel, discord_user_id: int) -> str:
+        """Give a member access to the room.
+
+        Returns "already", "granted", "no_member" or "failed". A member is only
+        recorded as a participant AFTER access was really granted, so a failed
+        attempt is retried on a later cycle instead of being lost forever.
+        """
+        if await database.is_room_participant(channel.id, discord_user_id):
+            return "already"
+
+        retry_key = (int(channel.id), int(discord_user_id))
+        if time.monotonic() < self._grant_retry_after.get(retry_key, 0.0):
+            return "failed"
+
+        guild = channel.guild
+        member = guild.get_member(discord_user_id)
+        if member is None:
             try:
-                await channel.set_permissions(member, view_channel=True, send_messages=True)
-                await channel.send(f"{member.mention} you're now in this war room — coordinate here.")
+                member = await guild.fetch_member(discord_user_id)
             except discord.HTTPException:
-                pass
+                member = None
+        if member is None:
+            self._grant_retry_after[retry_key] = time.monotonic() + GRANT_RETRY_SECONDS
+            return "no_member"
+
+        try:
+            await channel.set_permissions(member, view_channel=True, send_messages=True)
+        except discord.HTTPException as e:
+            print(f"[warroom] could not give {member} access to #{channel.name}: {e}")
+            self._grant_retry_after[retry_key] = time.monotonic() + GRANT_RETRY_SECONDS
+            return "failed"
+
         await database.add_room_participant(channel.id, discord_user_id)
+        self._grant_retry_after.pop(retry_key, None)
+        try:
+            await channel.send(f"{member.mention} you're now in this war room — coordinate here.")
+        except discord.HTTPException:
+            pass
+        return "granted"
 
     async def _create_room_for_enemy(self, guild: discord.Guild, guild_id: int, enemy: dict, brackets: list[dict]) -> discord.TextChannel:
         num_cities = len(enemy.get("cities") or [])
@@ -672,6 +706,8 @@ class WarRoom(commands.Cog):
         wars = await self.bot.pw_client.get_active_wars(alliance_id)
         brackets = await database.list_brackets(guild_id)
 
+        # Keyed by int so the same enemy is never split in two when the API
+        # sends its ID as text in one place and as a number in another.
         by_enemy: dict[int, dict] = {}
         by_enemy_wars: dict[int, list] = {}
         for war in wars:
@@ -679,10 +715,9 @@ class WarRoom(commands.Cog):
             our_nation = war.get("defender") if war.get("_side") == "defense" else war.get("attacker")
             if not enemy or not enemy.get("id"):
                 continue
-            if is_inactive(enemy.get("last_active")):
-                continue
-            by_enemy[enemy["id"]] = enemy
-            by_enemy_wars.setdefault(enemy["id"], []).append((war, our_nation))
+            enemy_key = int(enemy["id"])
+            by_enemy.setdefault(enemy_key, enemy)
+            by_enemy_wars.setdefault(enemy_key, []).append((war, our_nation))
 
         created = 0
         # egress_patch: one query for every room instead of one per enemy.
@@ -695,35 +730,55 @@ class WarRoom(commands.Cog):
             rooms_now = None
         for enemy_id, enemy in by_enemy.items():
             if rooms_now is not None:
-                room = rooms_now.get(int(enemy_id))
+                room = rooms_now.get(enemy_id)
             else:
                 room = await database.get_war_room(guild_id, enemy_id)
             if not room:
+                # Only NEW rooms skip enemies idle 7+ days. A room that already
+                # exists (for example one made with /manualwar) keeps getting
+                # every member who is fighting that enemy.
+                if is_inactive(enemy.get("last_active")):
+                    continue
                 channel = await self._create_room_for_enemy(guild, guild_id, enemy, brackets)
                 created += 1
             else:
-                channel = guild.get_channel(room["channel_id"])
+                channel = guild.get_channel(int(room["channel_id"]))
                 if not channel:
                     continue
 
+            # Everyone fighting this enemy gets access, whether they attacked
+            # it (offensive war) or it attacked them (defensive war).
+            stats = {"granted": 0, "already": 0, "no_member": 0, "failed": 0, "no_link": 0}
+            offense = defense = 0
             for war, our_nation in by_enemy_wars[enemy_id]:
+                if war.get("_side") == "offense":
+                    offense += 1
+                else:
+                    defense += 1
                 if not our_nation:
                     continue
                 discord_id = await database.get_discord_id_for_nation(our_nation["id"])
-                if discord_id:
-                    await self._grant_access(channel, discord_id)
+                if not discord_id:
+                    stats["no_link"] += 1
+                    continue
+                stats[await self._grant_access(channel, discord_id)] += 1
 
-        # Grace period: an enemy must be missing for 3 CONSECUTIVE
-        # sync cycles (~6 min) before we close its room (\~1 hour). A single
-        # missing cycle is treated as likely API flakiness/lag rather
-        # than the war actually ending, to stop rooms from flapping
-        # closed-then-recreated on a transient data hiccup.
-        # Auto-close: enemy has no active wars for \~6 hours → delete room
-        # Loop runs every 120s → 180 cycles ≈ 6 hours
+            if stats["granted"] or stats["no_member"] or stats["failed"] or stats["no_link"]:
+                print(
+                    f"[warroom] #{channel.name}: wars offense/defense {offense}/{defense}, "
+                    f"granted {stats['granted']}, already {stats['already']}, "
+                    f"no Discord link {stats['no_link']}, not in server {stats['no_member']}, "
+                    f"failed {stats['failed']}"
+                )
+
+        # Auto-close: an enemy with no active wars for ~6 hours has its room
+        # deleted. The loop runs every 120s, so 180 missed cycles = ~6 hours.
+        # Counting consecutive misses also stops rooms flapping closed and
+        # re-created on a one-off API hiccup.
         MISSING_THRESHOLD = 180
         closed = 0
         existing_rooms = await database.get_all_war_rooms(guild_id)
-        active_enemy_ids = {int(eid) for eid in by_enemy.keys()}
+        active_enemy_ids = set(by_enemy.keys())
 
         for room in existing_rooms:
             enemy_id = int(room["enemy_nation_id"])
