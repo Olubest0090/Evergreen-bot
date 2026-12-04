@@ -3,15 +3,74 @@ Thin wrapper around the Politics & War v3 GraphQL API.
 """
 
 import os
+import re
 import time
 import asyncio
+from datetime import datetime, timezone
+
 import aiohttp
 
 PW_API_URL = "https://api.politicsandwar.com/graphql"
 
+# Fields requested for each attack. Fields in OPTIONAL can disappear from the
+# live API (several are marked deprecated); when that happens the client drops
+# just that field and retries, so the war room feed keeps working.
+ATTACK_REQUIRED_FIELDS = ("id", "date", "type", "att_id", "def_id")
+ATTACK_OPTIONAL_FIELDS = (
+    "success",
+    "victor",
+    "moneystolen",
+    "loot_info",
+    "infradestroyed",
+    "infra_destroyed_value",
+    "city_infra_before",
+    "improvementslost",
+    "resistance_eliminated",
+    "attcas1",
+    "attcas2",
+    "defcas1",
+    "defcas2",
+)
+
+_BAD_FIELD_RE = re.compile(r'Cannot query field \\?"(\w+)\\?" on type \\?"WarAttack')
+
 
 class PWApiError(Exception):
     pass
+
+
+def _attacks_query(fields: list[str]) -> str:
+    body = "\n".join(f"                {name}" for name in fields)
+    return (
+        "query($id: [Int]) {\n"
+        "  wars(id: $id, first: 1) {\n"
+        "    data {\n"
+        "      id\n"
+        "      attacks {\n"
+        f"{body}\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}"
+    )
+
+
+def _normalize_attack_date(value):
+    """Always return an ISO timestamp WITH a timezone (UTC if the API sent none).
+
+    Callers compare attack times against timezone-aware cutoffs; a naive
+    timestamp would raise TypeError and silently kill the whole feed cycle.
+    """
+    if not isinstance(value, str):
+        return value
+    text = value.strip().replace("Z", "+00:00").replace(" ", "T", 1)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return value
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.isoformat()
 
 
 class PWApiClient:
@@ -20,6 +79,8 @@ class PWApiClient:
         self._api_key = os.environ["PNW_API_KEY"]
         self._cache: dict = {}
         self._locks: dict = {}
+        # Attack fields the live API rejected; remembered so we only learn once.
+        self._dropped_attack_fields: set[str] = set()
 
     async def _query(self, query: str, variables: dict | None = None) -> dict:
         url = f"{PW_API_URL}?api_key={self._api_key}"
@@ -334,38 +395,36 @@ class PWApiClient:
         return wars[0] if wars else None
 
     async def get_war_attacks(self, war_id: int) -> list[dict]:
-        query = """
-        query($id: [Int]) {
-          wars(id: $id, first: 1) {
-            data {
-              id
-              attacks {
-                id
-                date
-                type
-                success
-                att_id
-                def_id
-                victor
-                moneystolen
-                loot_info
-                infradestroyed
-                infra_destroyed_value
-                city_infra_before
-                improvementslost
-                resistance_eliminated
-                attcas1
-                attcas2
-                defcas1
-                defcas2
-              }
-            }
-          }
-        }
+        """Attacks for one war, newest data from the API.
+
+        If the API rejects an optional field ("Cannot query field X on type
+        WarAttack"), that field is dropped and the query retried, so one removed
+        field can never stop the war room attack feed.
         """
-        data = await self._query(query, {"id": [war_id]})
+        fields = list(ATTACK_REQUIRED_FIELDS) + [
+            name for name in ATTACK_OPTIONAL_FIELDS if name not in self._dropped_attack_fields
+        ]
+        data = None
+        for _ in range(len(ATTACK_OPTIONAL_FIELDS) + 1):
+            try:
+                data = await self._query(_attacks_query(fields), {"id": [war_id]})
+                break
+            except PWApiError as exc:
+                match = _BAD_FIELD_RE.search(str(exc))
+                bad = match.group(1) if match else None
+                if not bad or bad in ATTACK_REQUIRED_FIELDS or bad not in fields:
+                    raise
+                print(f"[pw_api] WarAttack field '{bad}' is not accepted by the API; dropping it")
+                self._dropped_attack_fields.add(bad)
+                fields = [name for name in fields if name != bad]
+        if data is None:
+            raise PWApiError("Could not build a valid war attacks query")
+
         wars = data["wars"]["data"]
-        return (wars[0].get("attacks") or []) if wars else []
+        attacks = (wars[0].get("attacks") or []) if wars else []
+        for attack in attacks:
+            attack["date"] = _normalize_attack_date(attack.get("date"))
+        return attacks
 
 
     async def get_trade_prices(self) -> dict | None:
