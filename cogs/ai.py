@@ -1731,13 +1731,43 @@ class AI(commands.Cog):
         if cached and now - cached[0] <= KNOWLEDGE_CACHE_TTL:
             return cached[1]
         try:
-            rows = await database.list_ai_knowledge(guild_id, limit=KNOWLEDGE_FETCH_ROWS)
+            rows = []
+            for gid in await self._knowledge_guild_ids(guild_id):
+                rows.extend(await database.list_ai_knowledge(gid, limit=KNOWLEDGE_FETCH_ROWS) or [])
         except Exception:
             return None
-        index = build_knowledge_index(rows or [])
+        if rows and all(r.get("created_at") for r in rows):
+            rows.sort(key=lambda r: str(r["created_at"]), reverse=True)
+        index = build_knowledge_index(rows)
         if index:  # don't cache an empty result (could be a transient DB error)
             self._kb_cache[guild_id] = (now, index)
         return index
+
+    async def _knowledge_guild_ids(self, guild_id: int) -> list[int]:
+        """This server plus every other server configured for the same alliance.
+
+        Guides posted in the knowledge channel are stored under that channel's
+        server; this lets the alliance's other servers (e.g. the main server)
+        use them too. Servers set to a different alliance never share.
+        """
+        ids = [int(guild_id)]
+        try:
+            configs = await database.get_all_alerts_configs()
+        except Exception as e:
+            log.warning("[ai] shared knowledge: could not read alerts configs: %s", e)
+            return ids
+        mine = None
+        for c in configs or []:
+            if int(c.get("guild_id") or 0) == int(guild_id):
+                mine = c.get("alliance_id")
+                break
+        if not mine:
+            return ids
+        for c in configs or []:
+            gid = int(c.get("guild_id") or 0)
+            if gid and gid not in ids and str(c.get("alliance_id")) == str(mine):
+                ids.append(gid)
+        return ids
 
     async def _knowledge_context(self, guild_id: int, question: str = "", extra_queries=()) -> str:
         """Most relevant stored guide sections for the question (and any planner-rewritten queries)."""
@@ -2081,7 +2111,7 @@ class AI(commands.Cog):
                 )
                 stored += 1
             if stored:
-                self._kb_cache.pop(message.guild.id, None)
+                self._kb_cache.clear()
         except Exception as e:
             print(f"[ai] knowledge ingest failed: {e}")
             try:
