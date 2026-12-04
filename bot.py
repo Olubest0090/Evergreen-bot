@@ -48,6 +48,7 @@ INITIAL_COGS = (
     "cogs.reminders",
     "cogs.tickets",
     "cogs.member_rooms",
+    "cogs.mass_dm",
     "cogs.audit",
     "cogs.cleanup_timer",
     "cogs.source",
