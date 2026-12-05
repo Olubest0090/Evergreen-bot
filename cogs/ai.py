@@ -65,6 +65,11 @@ GEMINI_URL = (
 )
 
 KNOWLEDGE_CHANNEL_ID = int(os.environ.get("AI_KNOWLEDGE_CHANNEL_ID", "0") or 0)
+# Servers allowed to read the guides stored in the knowledge channel's server.
+# Default is the Evergreen main server. Override with AI_KNOWLEDGE_SHARE_GUILDS="id1,id2".
+KNOWLEDGE_SHARE_GUILDS = {
+    int(x) for x in re.findall(r"\d+", os.environ.get("AI_KNOWLEDGE_SHARE_GUILDS", "1465001021767155984"))
+}
 SPY_CHANNEL_ID = int(os.environ.get("AI_SPY_CHANNEL_ID", "0") or 0)
 
 AI_PROVIDER = os.environ.get("AI_PROVIDER", "groq").lower()
@@ -1744,29 +1749,21 @@ class AI(commands.Cog):
         return index
 
     async def _knowledge_guild_ids(self, guild_id: int) -> list[int]:
-        """This server plus every other server configured for the same alliance.
+        """Servers whose guides this server may use.
 
         Guides posted in the knowledge channel are stored under that channel's
-        server; this lets the alliance's other servers (e.g. the main server)
-        use them too. Servers set to a different alliance never share.
+        server. Servers listed in KNOWLEDGE_SHARE_GUILDS (the main server) also
+        read them; every other server only sees its own.
         """
         ids = [int(guild_id)]
-        try:
-            configs = await database.get_all_alerts_configs()
-        except Exception as e:
-            log.warning("[ai] shared knowledge: could not read alerts configs: %s", e)
+        if int(guild_id) not in KNOWLEDGE_SHARE_GUILDS:
             return ids
-        mine = None
-        for c in configs or []:
-            if int(c.get("guild_id") or 0) == int(guild_id):
-                mine = c.get("alliance_id")
-                break
-        if not mine:
-            return ids
-        for c in configs or []:
-            gid = int(c.get("guild_id") or 0)
-            if gid and gid not in ids and str(c.get("alliance_id")) == str(mine):
-                ids.append(gid)
+        channel = self.bot.get_channel(KNOWLEDGE_CHANNEL_ID) if KNOWLEDGE_CHANNEL_ID else None
+        source = getattr(getattr(channel, "guild", None), "id", None)
+        if not source:
+            log.warning("[ai] shared knowledge: knowledge channel not found, using this server's guides only")
+        elif int(source) not in ids:
+            ids.append(int(source))
         return ids
 
     async def _knowledge_context(self, guild_id: int, question: str = "", extra_queries=()) -> str:
