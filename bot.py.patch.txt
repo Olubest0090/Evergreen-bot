@@ -1,0 +1,2 @@
+Add this one line inside INITIAL_COGS in bot.py (do not replace the file):
+    "cogs.academy",
