@@ -53,6 +53,7 @@ INITIAL_COGS = (
     "cogs.cleanup_timer",
     "cogs.source",
     "cogs.conflicts",
+    "cogs.academy",
 )
 
 
