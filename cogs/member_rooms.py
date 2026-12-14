@@ -35,6 +35,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils import database, embeds
+from utils.guild_settings import resolve_alliance_id as shared_resolve_alliance_id
 
 TOPIC_PREFIX = "evergreen-member:"
 TOPIC_RE = re.compile(r"^evergreen-member:(\d+):(\d+):(\d+)$")
@@ -125,17 +126,7 @@ async def resolve_alliance_id(guild: discord.Guild, override: Optional[int] = No
         parsed = parse_topic(ch.topic)
         if parsed:
             return parsed[2]
-    try:
-        config = await database.get_alerts_config(guild.id)
-    except Exception as e:
-        print(f"[member_rooms] could not read alerts config: {e}")
-        config = None
-    if config and config.get("alliance_id"):
-        return int(config["alliance_id"])
-    env = os.environ.get("EVERGREEN_ALLIANCE_ID", "").strip()
-    if env.isdigit():
-        return int(env)
-    return None
+    return await shared_resolve_alliance_id(guild.id)
 
 
 async def find_discord_member(guild: discord.Guild, nation: dict):

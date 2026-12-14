@@ -88,3 +88,57 @@ async def milcom_guild_id(guild_id: int) -> int | None:
     s = await get_settings(guild_id)
     mid = s.get("milcom_guild_id")
     return int(mid) if mid else None
+
+
+async def _linked_guild_ids(guild_id: int) -> list[int]:
+    ids: list[int] = []
+    s = await get_settings(guild_id)
+    for key in ("main_server_id", "milcom_guild_id"):
+        try:
+            v = int(s.get(key) or 0)
+        except (TypeError, ValueError):
+            v = 0
+        if v and v != guild_id and v not in ids:
+            ids.append(v)
+    try:
+        url = f"{database._base_url}/rest/v1/guild_settings"
+        params = {
+            "or": f"(main_server_id.eq.{guild_id},milcom_guild_id.eq.{guild_id})",
+            "select": "guild_id",
+        }
+        async with database._session.get(url, params=params) as resp:
+            data = await resp.json()
+        if isinstance(data, list):
+            for row in data:
+                v = int(row.get("guild_id") or 0)
+                if v and v != guild_id and v not in ids:
+                    ids.append(v)
+    except Exception as e:
+        print(f"[guild_settings] linked lookup failed: {e}")
+    return ids
+
+
+async def resolve_alliance_id(guild_id: int) -> int | None:
+    """This server -> linked server(s) -> env -> the only alliance in any config."""
+    for gid in [guild_id, *await _linked_guild_ids(guild_id)]:
+        try:
+            cfg = await database.get_alerts_config(gid)
+        except Exception:
+            cfg = None
+        if cfg and cfg.get("alliance_id"):
+            return int(cfg["alliance_id"])
+    env = (os.environ.get("EVERGREEN_ALLIANCE_ID") or "").strip()
+    if env.isdigit():
+        return int(env)
+    try:
+        rows = await database.get_all_alerts_configs()
+        found = {
+            int(r["alliance_id"])
+            for r in rows
+            if isinstance(r, dict) and r.get("alliance_id")
+        }
+        if len(found) == 1:
+            return found.pop()
+    except Exception:
+        pass
+    return None

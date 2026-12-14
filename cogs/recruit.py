@@ -29,7 +29,11 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils import database, embeds
-from utils.guild_settings import get_settings, milcom_guild_id as cfg_milcom_id
+from utils.guild_settings import (
+    get_settings,
+    milcom_guild_id as cfg_milcom_id,
+    resolve_alliance_id as shared_resolve_alliance_id,
+)
 from utils.pw_accept import accept_applicant
 
 # ---- role name keys (normalized: letters+digits only) ----
@@ -101,15 +105,7 @@ async def _is_staff(interaction: discord.Interaction) -> bool:
 
 
 async def resolve_alliance_id(guild: discord.Guild) -> int | None:
-    try:
-        config = await database.get_alerts_config(guild.id)
-        if config and config.get("alliance_id"):
-            return int(config["alliance_id"])
-    except Exception:
-        pass
-    import os
-    env = (os.environ.get("EVERGREEN_ALLIANCE_ID") or "").strip()
-    return int(env) if env.isdigit() else None
+    return await shared_resolve_alliance_id(guild.id)
 
 
 class Recruit(commands.Cog):
