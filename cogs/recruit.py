@@ -61,6 +61,18 @@ def _find_role(guild: discord.Guild, keys: set[str]) -> discord.Role | None:
     return next((r for r in guild.roles if _key(r.name) in keys), None)
 
 
+BLOOM_MIN_CITIES = 20
+
+
+def _tier_roles(guild: discord.Guild, n_cities: int):
+    """(role they should have, role they should not) - Sapling <20 cities, Bloom 20+."""
+    sapling = _find_role(guild, SAPLING_KEYS)
+    bloom = _find_role(guild, BLOOM_KEYS)
+    if n_cities >= BLOOM_MIN_CITIES:
+        return bloom, sapling
+    return sapling, bloom
+
+
 def bracket_for(num_cities: int) -> str:
     n = max(1, int(num_cities))
     low = ((n - 1) // BRACKET_SIZE) * BRACKET_SIZE + 1
@@ -217,16 +229,21 @@ class Recruit(commands.Cog):
         except Exception as e:
             notes.append(f"⚠️ In-game accept error: {e}")
 
-        # Roles on main
-        sapling = _find_role(guild, SAPLING_KEYS)
-        if sapling:
+        # Roles on main: Sapling (under 20 cities) or Bloom (20+)
+        _c = nation.get("cities") or []
+        n_cities_roles = len(_c) if isinstance(_c, list) else int(nation.get("num_cities") or 1)
+        tier, other_tier = _tier_roles(guild, n_cities_roles)
+        tier_name = "Bloom" if n_cities_roles >= BLOOM_MIN_CITIES else "Sapling"
+        if tier:
             try:
-                await target.add_roles(sapling, reason=f"Accept by {interaction.user}")
-                notes.append(f"✅ {sapling.mention} on main")
+                await target.add_roles(tier, reason=f"Accept by {interaction.user}")
+                if other_tier and other_tier in target.roles:
+                    await target.remove_roles(other_tier, reason="Accept: wrong tier")
+                notes.append(f"✅ {tier.mention} on main ({n_cities_roles} cities)")
             except discord.HTTPException as e:
-                notes.append(f"⚠️ Could not add Sapling: {e}")
+                notes.append(f"⚠️ Could not add {tier_name}: {e}")
         else:
-            notes.append("⚠️ No Sapling role found (name must contain 'Sapling')")
+            notes.append(f"⚠️ No {tier_name} role found (name must contain '{tier_name}')")
 
         cities = nation.get("cities") or []
         label = bracket_for(len(cities) if isinstance(cities, list) else int(nation.get("num_cities") or 1))
@@ -257,6 +274,11 @@ class Recruit(commands.Cog):
                     try:
                         await m_member.add_roles(eg, reason="Accept → milcom")
                         notes.append(f"✅ Evergreenite on milcom")
+                    except discord.Forbidden:
+                        notes.append(
+                            "⚠️ Milcom role blocked: bot lacks Manage Roles, or its top role "
+                            "is not ABOVE Evergreenite in milcom Server Settings > Roles"
+                        )
                     except discord.HTTPException as e:
                         notes.append(f"⚠️ Milcom role: {e}")
                 elif not m_member:
@@ -453,16 +475,17 @@ class Recruit(commands.Cog):
             if member is None:
                 continue
             vm = int(nation.get("vacation_mode_turns") or 0) > 0
-            # Main roles
-            if bloom and bloom in member.roles:
-                pass  # full member keeps Bloom
-            elif sapling and sapling not in member.roles:
-                try:
-                    await member.add_roles(sapling, reason="Recruit sweep: in alliance")
-                except discord.HTTPException:
-                    pass
+            # Main roles: Sapling under 20 cities, Bloom at 20+
             cities = nation.get("cities") or []
             n_cities = len(cities) if isinstance(cities, list) else 1
+            want, unwanted = _tier_roles(guild, n_cities)
+            try:
+                if want and want not in member.roles:
+                    await member.add_roles(want, reason="Recruit sweep: tier")
+                if unwanted and unwanted in member.roles:
+                    await member.remove_roles(unwanted, reason="Recruit sweep: tier")
+            except discord.HTTPException:
+                pass
             label = bracket_for(n_cities)
             cr = _city_role(guild, label)
             if cr and cr not in member.roles:
