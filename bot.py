@@ -54,6 +54,8 @@ INITIAL_COGS = (
     "cogs.source",
     "cogs.conflicts",
     "cogs.academy",
+    "cogs.configure",
+    "cogs.recruit",
 )
 
 
@@ -113,7 +115,9 @@ class EvergreenBot(commands.Bot):
 async def main():
     bot = EvergreenBot()
     async with bot:
-        await bot.start(os.environ["DISCORD_TOKEN"])
+        await bot.start(os.environ[
+    "cogs.configure",
+    "cogs.recruit","DISCORD_TOKEN"])
 
 
 if __name__ == "__main__":
