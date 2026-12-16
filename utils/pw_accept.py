@@ -1,16 +1,12 @@
 """
 In-game accept for Politics & War applicants.
 
-Why this isn't GraphQL: P&W's API v3 has no mutation for accepting an
-applicant or assigning an alliance position, so the old GraphQL attempts
-always ended in "no matching GraphQL mutation". Locutus does this by logging
-in to the website as a leader/officer account and using the alliance control
-panel (display=acp). This module does the same.
-
-Requires env:
-    PNW_EMAIL     - login email of a nation that can accept applicants
-    PNW_PASSWORD  - its password
-(Use a dedicated leader/officer account with the Accept Applicants permission.)
+Order of attempts:
+  1) API v3 mutation assignAlliancePosition (what Locutus /nation set rank uses).
+     Needs env PNW_API_KEY = API key of a nation in this alliance that has the
+     Accept Applicants permission (e.g. the leader's key).
+  2) Fallback: log in to the website and click "Make Member" on the alliance
+     control panel (needs PNW_EMAIL / PNW_PASSWORD of a nation with that perm).
 
 Always returns (ok, message) so the Discord /accept flow continues either way.
 """
@@ -29,6 +25,7 @@ if TYPE_CHECKING:
     from utils.pw_api import PWApiClient
 
 PW_BASE = "https://politicsandwar.com"
+PW_GRAPHQL = "https://api.politicsandwar.com/graphql"
 MEMBER_POSITIONS = {"MEMBER", "OFFICER", "HEIR", "LEADER"}
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -61,16 +58,12 @@ def _find_accept_href(html: str, nation_id: int) -> Optional[str]:
         if a is None or not a.get("href"):
             continue
 
-        # Layout used by Locutus: the nation link sits two siblings after
-        # the element that holds the button.
         holder = a.parent
         sib = holder.find_next_sibling() if holder is not None else None
         sib2 = sib.find_next_sibling() if sib is not None else None
         if sib2 is not None and this_nation.search(str(sib2)):
             return a["href"]
 
-        # Fallback: climb until an ancestor mentions a nation. Accept only if
-        # it mentions exactly one nation and that nation is ours.
         node = a.parent
         for _ in range(6):
             if node is None:
@@ -99,6 +92,34 @@ async def _nation_position(pw_client: "PWApiClient", nation_id: int):
     return pos, aid
 
 
+async def _accept_via_api(nation_id: int) -> Optional[tuple[bool, str]]:
+    """Locutus-style: assignAlliancePosition(default_position: MEMBER).
+    Returns None if PNW_API_KEY is not set."""
+    key = os.environ.get("PNW_API_KEY", "").strip()
+    if not key:
+        return None
+    query = (
+        "mutation { assignAlliancePosition("
+        f"id: {int(nation_id)}, default_position: MEMBER) {{ id }} }}"
+    )
+    try:
+        timeout = aiohttp.ClientTimeout(total=20)
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            async with s.post(
+                f"{PW_GRAPHQL}?api_key={key}", json={"query": query}
+            ) as r:
+                data = await r.json(content_type=None)
+    except asyncio.TimeoutError:
+        return False, "API accept timed out"
+    except Exception as e:
+        return False, f"API accept error: {e}"
+    errs = data.get("errors") if isinstance(data, dict) else None
+    if errs:
+        msg = (errs[0].get("message") or "unknown error")[:200]
+        return False, f"API accept refused: {msg}"
+    return True, "Accepted in-game via API"
+
+
 async def accept_applicant(
     pw_client: "PWApiClient",
     session: aiohttp.ClientSession,  # unused; kept so callers don't change
@@ -106,15 +127,6 @@ async def accept_applicant(
     nation_id: int,
 ) -> tuple[bool, str]:
     """Promote nation_id from APPLICANT to MEMBER in alliance_id."""
-    email = os.environ.get("PNW_EMAIL", "").strip()
-    password = os.environ.get("PNW_PASSWORD", "").strip()
-    if not email or not password:
-        return False, (
-            "PNW_EMAIL / PNW_PASSWORD not set, so I can't accept in-game. "
-            "Accept them on politicsandwar.com (alliance control panel)."
-        )
-
-    # Pre-check via API
     pos, aid = await _nation_position(pw_client, nation_id)
     if pos in MEMBER_POSITIONS and aid == int(alliance_id):
         return True, f"Nation is already {pos} in alliance"
@@ -122,6 +134,33 @@ async def accept_applicant(
         return False, (
             f"Nation is not in alliance {alliance_id} (it's in {aid or 'none'}). "
             "They need to apply to the alliance in-game first."
+        )
+
+    api_note = ""
+    res = await _accept_via_api(nation_id)
+    if res is not None:
+        ok, msg = res
+        if ok:
+            await asyncio.sleep(2)
+            pos2, aid2 = await _nation_position(pw_client, nation_id)
+            if pos2 in MEMBER_POSITIONS and aid2 == int(alliance_id):
+                return True, f"{msg} (now {pos2})"
+            return True, f"{msg} (API may take a minute to update)"
+        api_note = msg + " | "
+
+    ok, msg = await _accept_via_web(pw_client, alliance_id, nation_id)
+    return ok, (api_note + msg if not ok else msg)
+
+
+async def _accept_via_web(
+    pw_client: "PWApiClient", alliance_id: int, nation_id: int
+) -> tuple[bool, str]:
+    email = os.environ.get("PNW_EMAIL", "").strip()
+    password = os.environ.get("PNW_PASSWORD", "").strip()
+    if not email or not password:
+        return False, (
+            "Set PNW_API_KEY (leader key) in .env, or PNW_EMAIL / PNW_PASSWORD. "
+            "Or accept them on politicsandwar.com (alliance control panel)."
         )
 
     async with _lock:
@@ -132,7 +171,6 @@ async def accept_applicant(
             async with aiohttp.ClientSession(
                 cookie_jar=jar, timeout=timeout, headers=headers
             ) as web:
-                # 1) Login
                 async with web.post(
                     f"{PW_BASE}/login/",
                     data={
@@ -148,7 +186,6 @@ async def accept_applicant(
                 if "Login Successful" not in body:
                     return False, "P&W web login failed (check PNW_EMAIL / PNW_PASSWORD)"
 
-                # 2) Alliance control panel
                 acp = f"{PW_BASE}/alliance/id={alliance_id}&display=acp"
                 async with web.get(acp) as resp:
                     html = await resp.text()
@@ -169,7 +206,6 @@ async def accept_applicant(
                         "Accept Applicants permission, or they haven't applied yet."
                     )
 
-                # 3) Click accept
                 async with web.get(urljoin(PW_BASE + "/", href)) as resp:
                     result_html = await resp.text()
         except asyncio.TimeoutError:
@@ -181,7 +217,6 @@ async def accept_applicant(
 
     alert = _alerts(BeautifulSoup(result_html, "html.parser"))
 
-    # 4) Verify through the API (may lag a moment)
     await asyncio.sleep(2)
     pos, aid = await _nation_position(pw_client, nation_id)
     if pos in MEMBER_POSITIONS and aid == int(alliance_id):
