@@ -4,7 +4,8 @@ In-game accept for Politics & War applicants.
 Order of attempts:
   1) API v3 mutation assignAlliancePosition (what Locutus /nation set rank uses).
      Needs env PNW_API_KEY = API key of a nation in this alliance that has the
-     Accept Applicants permission (e.g. the leader's key).
+     Accept Applicants permission (e.g. the leader's key), and
+     PNW_BOT_KEY = your verified bot key (sent as X-Bot-Key).
   2) Fallback: log in to the website and click "Make Member" on the alliance
      control panel (needs PNW_EMAIL / PNW_PASSWORD of a nation with that perm).
 
@@ -96,15 +97,19 @@ async def _accept_via_api(nation_id: int) -> Optional[tuple[bool, str]]:
     """Locutus-style: assignAlliancePosition(default_position: MEMBER).
     Returns None if PNW_API_KEY is not set."""
     key = os.environ.get("PNW_API_KEY", "").strip()
+    bot_key = os.environ.get("PNW_BOT_KEY", "").strip()
     if not key:
         return None
+    headers = {"X-Api-Key": key}
+    if bot_key:
+        headers["X-Bot-Key"] = bot_key
     query = (
         "mutation { assignAlliancePosition("
         f"id: {int(nation_id)}, default_position: MEMBER) {{ id }} }}"
     )
     try:
         timeout = aiohttp.ClientTimeout(total=20)
-        async with aiohttp.ClientSession(timeout=timeout) as s:
+        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as s:
             async with s.post(
                 f"{PW_GRAPHQL}?api_key={key}", json={"query": query}
             ) as r:
