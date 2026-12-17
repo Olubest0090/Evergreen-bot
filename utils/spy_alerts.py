@@ -1,8 +1,10 @@
 """Espionage alert for the Evergreen alerts cog.
 
-Detects a spy-count drop on an alliance member, then lists the nations that could have
-done it (in the real spy range, not in the victim's alliance or treaty partners), ranked
-by how recently they were active. Every search is stored as an incident snapshot.
+Detects a spy-count drop on an alliance member, then works out who could have done it:
+nations in the real spy range, not in the victim's alliance or treaty partners, that
+were active right before the loss AND fit what the size of the loss says about the
+attacker (Spy Satellite, spy count). The best few are shown; everything else is counted
+and kept in the incident snapshot.
 """
 
 import logging
@@ -19,9 +21,13 @@ from utils.spy_history import (
 )
 from utils.spy_friends import fetch_friendly_alliances
 from utils.spy_suspects import (
+    MAX_ASSUMED_OPS,
+    OP_WINDOW_SECONDS,
     chunk_lines,
     find_spy_suspect_report,
+    format_finalist_line,
     format_suspect_line,
+    spy_kill_cap,
 )
 
 log = logging.getLogger("evergreen.spy_alerts")
@@ -29,6 +35,10 @@ log = logging.getLogger("evergreen.spy_alerts")
 # One compact list: the most recently active nations that fit in a single embed.
 # Everything else is counted in the summary and kept in the incident snapshot.
 LIST_MAX_CHARS = 3300
+
+# When nobody passes the evidence checks, show this many of the most recently active
+# nations as weak leads instead of an empty alert.
+WEAK_LEADS = 5
 
 
 def _summary_text(report) -> str:
@@ -72,6 +82,54 @@ def _summary_text(report) -> str:
     return "\n".join(lines)
 
 
+def _analysis_note(report) -> str:
+    """One or two sentences on what the size of the loss says. Empty without analysis."""
+    a = report.analysis
+    if a is None:
+        return ""
+    if a.multi_op:
+        ops = f"{a.ops_sat} operations" if a.ops_sat else "many operations"
+        return (
+            f"⚠️ **-{a.loss} is more than one operation can do** (at most "
+            f"{spy_kill_cap(a.before, True)} even with Spy Satellite), so at least {ops} hit this member."
+        )
+    if a.needs_sat:
+        return (
+            f"-{a.loss} is more than a normal operation can do (at most "
+            f"{spy_kill_cap(a.before, False)}), so the attacker needs Spy Satellite."
+        )
+    return ""
+
+
+def _evidence_text(report) -> str:
+    """How the candidate list was narrowed, for the second field of the alert."""
+    a = report.analysis
+    if a is None:
+        return ""
+    if not report.evidence_available:
+        return (
+            "⚠️ Spies / Spy Satellite / CIA could not be read this time, so nations are "
+            f"only ranked by activity (last {OP_WINDOW_SECONDS // 60} min)."
+        )
+    steps = [f"Active ≤{OP_WINDOW_SECONDS // 60} min: **{report.window_count}**"]
+    if report.excluded_no_sat:
+        steps.append(f"no Spy Satellite: −{report.excluded_no_sat}")
+    if report.excluded_few_spies:
+        steps.append(f"too few spies: −{report.excluded_few_spies}")
+    steps.append(f"left: **{report.finalists_total}**")
+    text = " → ".join(steps)
+    if a.hard_filters:
+        text += (
+            f"\nAssumes at most {MAX_ASSUMED_OPS} operations hit this member. "
+            "If more did, the real attacker could have been left out (full list in the snapshot)."
+        )
+    else:
+        text += "\nThe loss is too large to rule anyone out, so nations are only ranked."
+    if report.unverified_count:
+        text += f"\n{report.unverified_count} could not be checked (the API gave no spy data)."
+    return text
+
+
 def _list_embed(report):
     """Top of the 'active within 15 minutes' list, cut to one embed."""
     if not report.recent:
@@ -92,6 +150,36 @@ def _list_embed(report):
     return embeds.info(title, first_page)
 
 
+def _finalists_embed(report):
+    """The shortlist: nations that fit the loss, best fit first."""
+    shown = len(report.finalists)
+    total = report.finalists_total
+    legend = (
+        "🔴 could have done all of it alone · 🟠 could have done part of it · "
+        "⚪ not enough data to check"
+    )
+    lines = [format_finalist_line(n) for n in report.finalists]
+    body = legend + "\n\n" + "\n".join(lines)
+    if total > shown:
+        body += f"\n… and {total - shown} more that pass the checks (saved in the incident snapshot)"
+    body += "\n\nThis is a shortlist, not proof."
+    return embeds.info(f"🎯 Most likely attackers (top {shown} of {total})", body[:4000])
+
+
+def _weak_leads_embed(report):
+    """Nobody passed the checks: say so and show the most recently active nations."""
+    if not report.recent:
+        return _list_embed(report)
+    lines = [format_suspect_line(n) for n in report.recent[:WEAK_LEADS]]
+    body = (
+        f"No nation active in the last {OP_WINDOW_SECONDS // 60} minutes fits this loss. "
+        "That can mean the attacker was missed by the checks or the data was incomplete. "
+        f"The {len(lines)} most recently active nations in range, as weak leads:\n\n"
+        + "\n".join(lines)
+    )
+    return embeds.info("🟡 No nation fits all the checks", body[:4000])
+
+
 def _repeat_lines(items) -> str:
     lines = [format_suspect_line(n) for n in items[:MAX_LINES]]
     if len(items) > MAX_LINES:
@@ -99,7 +187,7 @@ def _repeat_lines(items) -> str:
     return "\n".join(lines)
 
 
-def _repeat_embed(victim_name: str, repeat: dict):
+def _repeat_embed(victim_name: str, repeat: dict, shortlist: bool = False):
     """Nations from this alert that also appeared in the member's earlier reports."""
     n = repeat["compared"]
     if n == 0:
@@ -125,10 +213,16 @@ def _repeat_embed(victim_name: str, repeat: dict):
             "🔁 Repeat suspects",
             f"No nation active before this alert also appeared in **{victim_name}**'s {scope}.",
         )
-    intro = (
-        f"Nations active within 15 min before this alert that also appeared in "
-        f"**{victim_name}**'s {scope}. A repeat is a lead, not proof."
-    )
+    if shortlist:
+        intro = (
+            f"Nations on the shortlist above that also appeared in **{victim_name}**'s {scope}. "
+            "A repeat is a lead, not proof."
+        )
+    else:
+        intro = (
+            f"Nations active within 15 min before this alert that also appeared in "
+            f"**{victim_name}**'s {scope}. A repeat is a lead, not proof."
+        )
     return embeds.info("🔁 Repeat suspects", (intro + "\n\n" + "\n\n".join(parts))[:4000])
 
 
@@ -172,18 +266,25 @@ async def handle_espionage_check(cog, guild_id, config, member, our_alliance_id)
             member,
             detected_at,
             extra_excluded=friends,
+            spies_before=last_spies,
+            spies_after=current_spies,
         )
     except Exception as exc:
         search_error = str(exc) or exc.__class__.__name__
         log.exception("Spy suspect search failed for nation %s", nation_id)
 
-    header = embeds.warning(
-        "🕵️ Possible Espionage Loss",
+    description = (
         f"**{name}** lost spies: {last_spies} → {current_spies}.\n"
         f"**Change:** -{last_spies - current_spies} spies.\n"
-        "Candidates are nations in spy range, most recently active first. "
-        "This does not prove who did it.",
     )
+    note = _analysis_note(report) if report is not None else ""
+    if note:
+        description += note + "\n"
+    description += (
+        "Candidates are nations in spy range that fit the loss, best fit first. "
+        "This does not prove who did it."
+    )
+    header = embeds.warning("🕵️ Possible Espionage Loss", description)
 
     if report is None:
         header.add_field(
@@ -197,8 +298,18 @@ async def handle_espionage_check(cog, guild_id, config, member, our_alliance_id)
             value=_summary_text(report)[:1024],
             inline=False,
         )
+        evidence = _evidence_text(report)
+        if evidence:
+            header.add_field(name="How the list was narrowed", value=evidence[:1024], inline=False)
 
-    list_embed = _list_embed(report) if report is not None else None
+    list_embed = None
+    if report is not None:
+        if report.analysis is not None and report.finalists:
+            list_embed = _finalists_embed(report)
+        elif report.analysis is not None:
+            list_embed = _weak_leads_embed(report)
+        else:
+            list_embed = _list_embed(report)
 
     try:
         await channel.send(
@@ -227,7 +338,9 @@ async def handle_espionage_check(cog, guild_id, config, member, our_alliance_id)
     # Runs before the snapshot below, so "earlier reports" never include this one.
     try:
         previous = await fetch_previous_incidents(guild_id, nation_id)
-        await channel.send(embed=_repeat_embed(name, find_repeat_suspects(report, previous)))
+        shortlist = report.finalists if (report.analysis is not None and report.finalists) else None
+        repeat = find_repeat_suspects(report, previous, nations=shortlist)
+        await channel.send(embed=_repeat_embed(name, repeat, shortlist=shortlist is not None))
     except Exception as exc:
         log.warning("Repeat-suspect message failed for nation %s: %s", nation_id, exc)
 

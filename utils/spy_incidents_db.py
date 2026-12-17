@@ -2,6 +2,9 @@
 as it was at the time, not as it is days later.
 
 Table: public.spy_incidents (see sql/003_spy_incidents.sql).
+
+Each candidate row is stored inside the existing `candidates` JSON, so the extra
+evidence keys (spies, Spy Satellite, CIA, verdict) need no SQL change.
 """
 
 from utils import database
@@ -19,6 +22,11 @@ def _candidate_row(nation: dict) -> dict:
         "score": nation.get("score"),
         "last_active": last.isoformat() if last else nation.get("last_active"),
         "tier": nation.get("_tier"),
+        # Evidence at the time of the alert (None when the API did not give it).
+        "spies": nation.get("spies"),
+        "spy_satellite": nation.get("spy_satellite"),
+        "cia": nation.get("central_intelligence_agency"),
+        "verdict": nation.get("_verdict"),
     }
 
 
