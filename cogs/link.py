@@ -29,7 +29,14 @@ async def resolve_nation(pw_client, nation_input: str) -> dict | None:
     if url_match:
         nation_id = int(url_match.group(1) or url_match.group(2))
         return await pw_client.get_nation(nation_id)
-    return await pw_client.get_nation_by_name(text)
+    light = await pw_client.get_nation_by_name(text)
+    if not light:
+        return None
+    try:
+        full = await pw_client.get_nation(int(light["id"]))
+    except Exception:
+        full = None
+    return full or light
 
 
 async def user_can_link_others(bot: commands.Bot, interaction: discord.Interaction) -> bool:
