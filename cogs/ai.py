@@ -1925,6 +1925,20 @@ class AI(commands.Cog):
 
         knowledge = "" if smalltalk else await self._knowledge_context(guild_id, question, doc_queries)
 
+        # No guide and no live data matched: don't let the model guess. Answer in code.
+        _kw = _keywords(question)
+        if (
+            _kw and not smalltalk and not war_ctx and not live
+            and knowledge.startswith(("(Nothing in the stored guides matched", "(No guides stored yet"))
+            and not (history and len(_kw) < 2)
+        ):
+            log.info("[ai] no source matched, not guessing: %s", question[:80])
+            return (
+                "I'm not fully sure about that one, and I'd rather not guess and steer you wrong. "
+                "Please ask an officer for the exact answer. If members ask this often, have staff "
+                "post it in the knowledge channel and I'll know it next time."
+            )
+
         system = SYSTEM_CORE + (SYSTEM_TACTICAL if tactical else SYSTEM_CASUAL)
         user = (
             f"Alliance guides (sections relevant to this question):\n{knowledge or '(none)'}\n\n"
