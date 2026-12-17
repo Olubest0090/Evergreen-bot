@@ -11,18 +11,19 @@ Create Ticket button
     archive categories are skipped; one is created if none exists).
     Only the applicant, the staff roles (Everlord, Coordinator, Steward,
     Seed Bearer) and the bot can see it. The bot then posts the welcome /
-    induction embed with the interview questions. One open ticket per person.
+    induction embed. One open ticket per person.
 
-/interview questions set   (staff or admin)  - like Locutus: set the questions
+/interview questions set   (staff or admin)
+    Sets the FULL welcome / induction message (not just the questions).
+    Supports placeholders: {alliance_link} {reviewer} {edit_url}
 /interview questions view  (staff or admin)
-/interview questions reset (staff or admin)  - back to the built-in questions
+/interview questions reset (staff or admin)  - back to the built-in message
 
 Closing a ticket: staff simply delete the channel in Discord.
 
 A ticket is recognised by its channel topic ("evergreen-ticket:<discord user id>").
-Custom questions are stored in the Supabase table interview_settings
-(see sql/interview_settings.sql). If the table is missing, the built-in
-questions are used.
+Custom message is stored in the interview_settings table (questions column).
+If the table is missing, the built-in message is used.
 """
 
 import re
@@ -38,7 +39,7 @@ TICKET_TOPIC_PREFIX = "evergreen-ticket:"
 EDIT_URL = "https://politicsandwar.com/nation/edit/"
 INTERVIEW_CATEGORY_NAME = "Interview"
 MAX_CHANNELS_PER_CATEGORY = 50
-MAX_QUESTIONS_LEN = 2500  # keeps the welcome embed under Discord's 4096 limit
+MAX_MESSAGE_LEN = 3500  # keeps the welcome embed under Discord's 4096 limit
 
 # Compared after lower-casing and stripping everything except letters
 # and digits, so "Seed Bearer", "seedbearer" and "🌱 Seed-Bearer" all match.
@@ -70,6 +71,32 @@ Q11. If you choose to leave the alliance in the future, do you agree to clear an
 
 # Kept so other code that imports QUESTIONS keeps working.
 QUESTIONS = DEFAULT_QUESTIONS
+
+# Built-in full template (used when no custom message is stored).
+# Placeholders: {alliance_link} {reviewer} {edit_url}
+DEFAULT_WELCOME_TEMPLATE = """# Welcome to the Evergreen induction process!
+
+If you haven't yet, please apply to the alliance in game by going to the alliance page, and clicking Join: {alliance_link}
+
+After doing so please complete the following steps:
+
+1. Go to "[Edit]({edit_url})" in-game. At the bottom you'll find a place to enter your discord ID. Paste it in there and press "Save Changes".
+
+2. Return here and type the following command into chat:
+`/register nation:Your nation name`
+This links your nation to our system.
+
+^ This command must be typed manually and exactly. **Do not copy-paste it**, and ensure your nation name is spelled correctly.
+
+3. Answer these questions here to complete your interview:
+
+```
+{questions}
+```
+
+Once you complete all steps, {reviewer} will review your application and proceed with the next stage.
+
+**Welcome to the Evergreen.**"""
 
 
 def _key(text: str) -> str:
@@ -131,29 +158,29 @@ async def _pick_interview_category(
         return None
 
 
-# ----------------------------------------------------------------- questions
+# ----------------------------------------------------------------- questions / welcome message
 
 def _table_url() -> str:
     return f"{database._base_url}/rest/v1/interview_settings"
 
 
 async def load_questions(guild_id: int) -> str:
-    """Custom questions for this server, or the built-in ones."""
+    """Custom full welcome message for this server, or empty string for built-in."""
     try:
         params = {"guild_id": f"eq.{guild_id}", "select": "questions"}
         async with database._session.get(_table_url(), params=params) as resp:
             if resp.status != 200:
-                return DEFAULT_QUESTIONS
+                return ""
             data = await resp.json()
         if data and (data[0].get("questions") or "").strip():
             return data[0]["questions"]
     except Exception as e:
-        print(f"[tickets] could not load custom questions: {e}")
-    return DEFAULT_QUESTIONS
+        print(f"[tickets] could not load custom welcome message: {e}")
+    return ""
 
 
 async def _save_questions(guild_id: int, text: str | None, user_id: int) -> None:
-    """text=None clears the custom questions (back to the default)."""
+    """text=None clears the custom message (back to the default)."""
     url = f"{_table_url()}?on_conflict=guild_id"
     payload = {"guild_id": guild_id, "questions": text, "updated_by": user_id}
     headers = {"Prefer": "resolution=merge-duplicates,return=minimal"}
@@ -163,10 +190,10 @@ async def _save_questions(guild_id: int, text: str | None, user_id: int) -> None
         body = await resp.text()
         if resp.status == 404 or "interview_settings" in body:
             raise RuntimeError(
-                "The interview_settings table doesn't exist yet. Run sql/interview_settings.sql "
-                "once in Supabase (SQL Editor), then try again."
+                "The interview_settings table doesn't exist yet. "
+                "Create it once on your Railway Postgres, then try again."
             )
-        raise RuntimeError(f"Supabase error {resp.status}: {body[:200]}")
+        raise RuntimeError(f"Database error {resp.status}: {body[:200]}")
 
 
 def _is_staff(interaction: discord.Interaction) -> bool:
@@ -195,28 +222,33 @@ def build_welcome_embed(
     applicant: discord.abc.User,
     alliance_url: str | None,
     reviewer_mention: str,
-    questions: str = DEFAULT_QUESTIONS,
+    custom_template: str = "",
 ) -> discord.Embed:
     alliance_link = f"[Alliance page]({alliance_url})" if alliance_url else "the alliance page"
-    safe_questions = questions.replace("```", "'''")
-    description = (
-        "# Welcome to the Evergreen induction process!\n\n"
-        "If you haven't yet, please apply to the alliance in game by going to the "
-        f"alliance page, and clicking Join: {alliance_link}\n\n"
-        "After doing so please complete the following steps:\n\n"
-        f"1. Go to \"[Edit]({EDIT_URL})\" in-game. At the bottom you'll find a place to enter "
-        "your discord ID. Paste it in there and press \"Save Changes\".\n\n"
-        "2. Return here and type the following command into chat:\n"
-        "`/register nation:Your nation name`\n"
-        "This links your nation to our system.\n\n"
-        "^ This command must be typed manually and exactly. **Do not copy-paste it**, "
-        "and ensure your nation name is spelled correctly.\n\n"
-        "3. Answer these questions here to complete your interview:\n"
-        f"```\n{safe_questions}\n```\n"
-        f"Once you complete all steps, {reviewer_mention} will review your application "
-        "and proceed with the next stage.\n\n"
-        "**Welcome to the Evergreen.**"
-    )
+
+    if custom_template and custom_template.strip():
+        # Full custom message. Support a few placeholders.
+        description = (
+            custom_template
+            .replace("{alliance_link}", alliance_link)
+            .replace("{reviewer}", reviewer_mention)
+            .replace("{edit_url}", EDIT_URL)
+            .replace("{applicant}", applicant.name)
+            .replace("{questions}", DEFAULT_QUESTIONS)  # in case they still use it
+        )
+    else:
+        # Built-in structured template
+        safe_questions = DEFAULT_QUESTIONS.replace("```", "'''")
+        description = DEFAULT_WELCOME_TEMPLATE.format(
+            alliance_link=alliance_link,
+            edit_url=EDIT_URL,
+            questions=safe_questions,
+            reviewer=reviewer_mention,
+        )
+
+    # Escape triple-backticks that would break the embed
+    description = description.replace("```", "'''")
+
     embed = discord.Embed(
         title=f"Welcome to Evergreen 🍃 {applicant.name}",
         description=description[:4096],
@@ -292,8 +324,8 @@ async def create_ticket(interaction: discord.Interaction) -> None:
     reviewer = seed_bearer.mention if seed_bearer else "Seedbearer"
 
     alliance_url = await _alliance_url(guild.id)
-    questions = await load_questions(guild.id)
-    embed = build_welcome_embed(user, alliance_url, reviewer, questions)
+    custom_template = await load_questions(guild.id)
+    embed = build_welcome_embed(user, alliance_url, reviewer, custom_template)
     mentions = " ".join([user.mention] + [r.mention for r in ping_roles])
 
     try:
@@ -361,7 +393,8 @@ class Tickets(commands.Cog):
             )
         await interaction.response.send_message("Ticket panel posted.", ephemeral=True)
 
-    # ---- /interview questions set | view | reset (like Locutus) ----
+    # ---- /interview questions set | view | reset ----
+    # Now sets the FULL welcome / induction message (not only the questions).
 
     interview_group = app_commands.Group(
         name="interview",
@@ -370,14 +403,17 @@ class Tickets(commands.Cog):
     )
     questions_group = app_commands.Group(
         name="questions",
-        description="The questions applicants answer in their ticket",
+        description="The full welcome / induction message shown in new tickets",
         parent=interview_group,
     )
 
-    @questions_group.command(name="set", description="Set the interview questions (use \\n for a new line, or attach a .txt)")
+    @questions_group.command(
+        name="set",
+        description="Set the FULL welcome message (not just questions). Use \\n or attach a .txt",
+    )
     @app_commands.describe(
-        message="The questions. Use \\n for a new line.",
-        file="Or attach a .txt file with the questions",
+        message="The full welcome text. Use \\n for new lines. Placeholders: {alliance_link} {reviewer} {edit_url}",
+        file="Or attach a .txt file with the full message",
     )
     async def questions_set(
         self,
@@ -394,8 +430,8 @@ class Tickets(commands.Cog):
 
         text = message or ""
         if file is not None:
-            if file.size > 20_000:
-                return await interaction.followup.send("That file is too big (max 20 KB).", ephemeral=True)
+            if file.size > 30_000:
+                return await interaction.followup.send("That file is too big (max 30 KB).", ephemeral=True)
             try:
                 text = (await file.read()).decode("utf-8", errors="replace")
             except Exception as e:
@@ -404,11 +440,13 @@ class Tickets(commands.Cog):
 
         if not text:
             return await interaction.followup.send(
-                "Give me the questions in `message`, or attach a .txt file.", ephemeral=True
+                "Give me the full welcome message in `message`, or attach a .txt file.\n"
+                "Placeholders you can use: `{alliance_link}` `{reviewer}` `{edit_url}`",
+                ephemeral=True,
             )
-        if len(text) > MAX_QUESTIONS_LEN:
+        if len(text) > MAX_MESSAGE_LEN:
             return await interaction.followup.send(
-                f"Too long ({len(text)} characters). The limit is {MAX_QUESTIONS_LEN} so it fits in the ticket.",
+                f"Too long ({len(text)} characters). The limit is {MAX_MESSAGE_LEN} so it fits in the ticket embed.",
                 ephemeral=True,
             )
         try:
@@ -418,12 +456,13 @@ class Tickets(commands.Cog):
 
         preview = text[:1500]
         await interaction.followup.send(
-            f"Interview questions updated. New tickets will use them.\n```\n{preview.replace('```', chr(39) * 3)}\n```"
-            "Use `/interview questions view` to see them.",
+            f"Full welcome message updated. New tickets will use it.\n"
+            f"```\n{preview.replace('```', chr(39) * 3)}\n```\n"
+            "Use `/interview questions view` to see the whole thing.",
             ephemeral=True,
         )
 
-    @questions_group.command(name="view", description="View the current interview questions")
+    @questions_group.command(name="view", description="View the current full welcome message")
     async def questions_view(self, interaction: discord.Interaction):
         if not _is_staff(interaction):
             return await interaction.response.send_message(
@@ -431,13 +470,23 @@ class Tickets(commands.Cog):
             )
         await interaction.response.defer(ephemeral=True)
         text = await load_questions(interaction.guild_id)
-        custom = text != DEFAULT_QUESTIONS
-        label = "Custom interview questions" if custom else "Interview questions (built-in default)"
+        if text:
+            label = "Custom full welcome message"
+            body = text
+        else:
+            label = "Welcome message (built-in default)"
+            body = DEFAULT_WELCOME_TEMPLATE.format(
+                alliance_link="[Alliance page](...)",
+                edit_url=EDIT_URL,
+                questions=DEFAULT_QUESTIONS,
+                reviewer="@Seed Bearer",
+            )
         await interaction.followup.send(
-            f"**{label}:**\n```\n{text[:1800].replace('```', chr(39) * 3)}\n```", ephemeral=True
+            f"**{label}:**\n```\n{body[:1800].replace('```', chr(39) * 3)}\n```",
+            ephemeral=True,
         )
 
-    @questions_group.command(name="reset", description="Go back to the built-in interview questions")
+    @questions_group.command(name="reset", description="Go back to the built-in full welcome message")
     async def questions_reset(self, interaction: discord.Interaction):
         if not _is_staff(interaction):
             return await interaction.response.send_message(
@@ -448,7 +497,7 @@ class Tickets(commands.Cog):
             await _save_questions(interaction.guild_id, None, interaction.user.id)
         except Exception as e:
             return await interaction.followup.send(f"Couldn't reset: {e}", ephemeral=True)
-        await interaction.followup.send("Back to the built-in interview questions.", ephemeral=True)
+        await interaction.followup.send("Back to the built-in full welcome message.", ephemeral=True)
 
 
 async def setup(bot: commands.Bot):
