@@ -6,17 +6,23 @@ Interview tickets for new recruits.
     button in the channel where the command is run.
 
 Create Ticket button
-    Creates a private channel named interview-<username> in the same
-    category as the ticket room. Only the applicant, the staff roles
-    (Everlord, Coordinator, Steward, Seed Bearer) and the bot can see it.
-    The bot then posts the welcome / induction embed with the interview
-    questions. Each person can only have one open ticket at a time.
+    Creates a private channel named interview-<username> inside an
+    "Interview" category (any category whose name starts with "interview",
+    archive categories are skipped; one is created if none exists).
+    Only the applicant, the staff roles (Everlord, Coordinator, Steward,
+    Seed Bearer) and the bot can see it. The bot then posts the welcome /
+    induction embed with the interview questions. One open ticket per person.
+
+/interview questions set   (staff or admin)  - like Locutus: set the questions
+/interview questions view  (staff or admin)
+/interview questions reset (staff or admin)  - back to the built-in questions
 
 Closing a ticket: staff simply delete the channel in Discord.
 
-No database is used. A ticket is recognised by its channel topic
-("evergreen-ticket:<discord user id>"), so nothing needs to be stored
-and nothing needs migrating.
+A ticket is recognised by its channel topic ("evergreen-ticket:<discord user id>").
+Custom questions are stored in the Supabase table interview_settings
+(see sql/interview_settings.sql). If the table is missing, the built-in
+questions are used.
 """
 
 import re
@@ -30,6 +36,9 @@ from utils import database, embeds
 CREATE_BUTTON_ID = "evergreen_ticket:create"
 TICKET_TOPIC_PREFIX = "evergreen-ticket:"
 EDIT_URL = "https://politicsandwar.com/nation/edit/"
+INTERVIEW_CATEGORY_NAME = "Interview"
+MAX_CHANNELS_PER_CATEGORY = 50
+MAX_QUESTIONS_LEN = 2500  # keeps the welcome embed under Discord's 4096 limit
 
 # Compared after lower-casing and stripping everything except letters
 # and digits, so "Seed Bearer", "seedbearer" and "🌱 Seed-Bearer" all match.
@@ -37,7 +46,7 @@ STAFF_ROLE_KEYS = {"everlord", "coordinator", "steward", "seedbearer"}
 # Roles pinged when a ticket opens (same as the Locutus welcome message).
 PING_ROLE_KEYS = {"everlord", "seedbearer"}
 
-QUESTIONS = """Q1. Are you able to check Politics & War and Discord on a daily basis?
+DEFAULT_QUESTIONS = """Q1. Are you able to check Politics & War and Discord on a daily basis?
 
 Q2. What is your timezone?
 
@@ -58,6 +67,9 @@ Q9. **OPSEC (Operational Security)** refers to sensitive alliance information. A
 Q10. Are you willing to follow leadership decisions and orders, particularly during wartime?
 
 Q11. If you choose to leave the alliance in the future, do you agree to clear any outstanding obligations first?"""
+
+# Kept so other code that imports QUESTIONS keeps working.
+QUESTIONS = DEFAULT_QUESTIONS
 
 
 def _key(text: str) -> str:
@@ -81,6 +93,92 @@ def _channel_name(user: discord.abc.User) -> str:
     return f"interview-{clean or user.id}"
 
 
+# ---------------------------------------------------------------- categories
+
+def _interview_categories(guild: discord.Guild) -> list[discord.CategoryChannel]:
+    """Categories whose name starts with 'interview' (emoji/punctuation ignored).
+    Archive categories are skipped."""
+    out = []
+    for cat in guild.categories:
+        k = _key(cat.name)
+        if k.startswith("interview") and "archive" not in k:
+            out.append(cat)
+    return out
+
+
+async def _pick_interview_category(
+    guild: discord.Guild, staff_roles: list[discord.Role]
+) -> discord.CategoryChannel | None:
+    for cat in _interview_categories(guild):
+        if len(cat.channels) < MAX_CHANNELS_PER_CATEGORY:
+            return cat
+
+    # None exists (or all are full): create one.
+    existing = len(_interview_categories(guild))
+    name = INTERVIEW_CATEGORY_NAME if existing == 0 else f"{INTERVIEW_CATEGORY_NAME} {existing + 1}"
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        guild.me: discord.PermissionOverwrite(
+            view_channel=True, send_messages=True, embed_links=True, manage_channels=True
+        ),
+    }
+    for role in staff_roles:
+        overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+    try:
+        return await guild.create_category(name, overwrites=overwrites, reason="Interview tickets")
+    except discord.HTTPException as e:
+        print(f"[tickets] could not create the {name} category: {e}")
+        return None
+
+
+# ----------------------------------------------------------------- questions
+
+def _table_url() -> str:
+    return f"{database._base_url}/rest/v1/interview_settings"
+
+
+async def load_questions(guild_id: int) -> str:
+    """Custom questions for this server, or the built-in ones."""
+    try:
+        params = {"guild_id": f"eq.{guild_id}", "select": "questions"}
+        async with database._session.get(_table_url(), params=params) as resp:
+            if resp.status != 200:
+                return DEFAULT_QUESTIONS
+            data = await resp.json()
+        if data and (data[0].get("questions") or "").strip():
+            return data[0]["questions"]
+    except Exception as e:
+        print(f"[tickets] could not load custom questions: {e}")
+    return DEFAULT_QUESTIONS
+
+
+async def _save_questions(guild_id: int, text: str | None, user_id: int) -> None:
+    """text=None clears the custom questions (back to the default)."""
+    url = f"{_table_url()}?on_conflict=guild_id"
+    payload = {"guild_id": guild_id, "questions": text, "updated_by": user_id}
+    headers = {"Prefer": "resolution=merge-duplicates,return=minimal"}
+    async with database._session.post(url, json=payload, headers=headers) as resp:
+        if resp.status in (200, 201, 204):
+            return
+        body = await resp.text()
+        if resp.status == 404 or "interview_settings" in body:
+            raise RuntimeError(
+                "The interview_settings table doesn't exist yet. Run sql/interview_settings.sql "
+                "once in Supabase (SQL Editor), then try again."
+            )
+        raise RuntimeError(f"Supabase error {resp.status}: {body[:200]}")
+
+
+def _is_staff(interaction: discord.Interaction) -> bool:
+    if interaction.permissions.administrator:
+        return True
+    member = interaction.user
+    roles = getattr(member, "roles", [])
+    return any(_key(r.name) in STAFF_ROLE_KEYS for r in roles)
+
+
+# ------------------------------------------------------------------ welcome
+
 async def _alliance_url(guild_id: int) -> str | None:
     try:
         config = await database.get_alerts_config(guild_id)
@@ -97,8 +195,10 @@ def build_welcome_embed(
     applicant: discord.abc.User,
     alliance_url: str | None,
     reviewer_mention: str,
+    questions: str = DEFAULT_QUESTIONS,
 ) -> discord.Embed:
     alliance_link = f"[Alliance page]({alliance_url})" if alliance_url else "the alliance page"
+    safe_questions = questions.replace("```", "'''")
     description = (
         "# Welcome to the Evergreen induction process!\n\n"
         "If you haven't yet, please apply to the alliance in game by going to the "
@@ -112,14 +212,14 @@ def build_welcome_embed(
         "^ This command must be typed manually and exactly. **Do not copy-paste it**, "
         "and ensure your nation name is spelled correctly.\n\n"
         "3. Answer these questions here to complete your interview:\n"
-        f"```\n{QUESTIONS}\n```\n"
+        f"```\n{safe_questions}\n```\n"
         f"Once you complete all steps, {reviewer_mention} will review your application "
         "and proceed with the next stage.\n\n"
         "**Welcome to the Evergreen.**"
     )
     embed = discord.Embed(
         title=f"Welcome to Evergreen 🍃 {applicant.name}",
-        description=description,
+        description=description[:4096],
         color=discord.Color.green(),
     )
     embed.set_footer(text=embeds.FOOTER_TEXT)
@@ -166,7 +266,10 @@ async def create_ticket(interaction: discord.Interaction) -> None:
     for role in staff_roles:
         overwrites[role] = visible
 
-    category = getattr(interaction.channel, "category", None)
+    # Tickets go under an "Interview" category; fall back to the ticket room's category.
+    category = await _pick_interview_category(guild, staff_roles)
+    if category is None:
+        category = getattr(interaction.channel, "category", None)
 
     try:
         channel = await guild.create_text_channel(
@@ -189,7 +292,8 @@ async def create_ticket(interaction: discord.Interaction) -> None:
     reviewer = seed_bearer.mention if seed_bearer else "Seedbearer"
 
     alliance_url = await _alliance_url(guild.id)
-    embed = build_welcome_embed(user, alliance_url, reviewer)
+    questions = await load_questions(guild.id)
+    embed = build_welcome_embed(user, alliance_url, reviewer, questions)
     mentions = " ".join([user.mention] + [r.mention for r in ping_roles])
 
     try:
@@ -256,6 +360,95 @@ class Tickets(commands.Cog):
                 ephemeral=True,
             )
         await interaction.response.send_message("Ticket panel posted.", ephemeral=True)
+
+    # ---- /interview questions set | view | reset (like Locutus) ----
+
+    interview_group = app_commands.Group(
+        name="interview",
+        description="Interview settings",
+        guild_only=True,
+    )
+    questions_group = app_commands.Group(
+        name="questions",
+        description="The questions applicants answer in their ticket",
+        parent=interview_group,
+    )
+
+    @questions_group.command(name="set", description="Set the interview questions (use \\n for a new line, or attach a .txt)")
+    @app_commands.describe(
+        message="The questions. Use \\n for a new line.",
+        file="Or attach a .txt file with the questions",
+    )
+    async def questions_set(
+        self,
+        interaction: discord.Interaction,
+        message: str = None,
+        file: discord.Attachment = None,
+    ):
+        if not _is_staff(interaction):
+            return await interaction.response.send_message(
+                "Only admins and staff (Everlord, Coordinator, Steward, Seed Bearer) can do this.",
+                ephemeral=True,
+            )
+        await interaction.response.defer(ephemeral=True)
+
+        text = message or ""
+        if file is not None:
+            if file.size > 20_000:
+                return await interaction.followup.send("That file is too big (max 20 KB).", ephemeral=True)
+            try:
+                text = (await file.read()).decode("utf-8", errors="replace")
+            except Exception as e:
+                return await interaction.followup.send(f"Couldn't read the file: `{e}`", ephemeral=True)
+        text = text.replace("\\n", "\n").strip()
+
+        if not text:
+            return await interaction.followup.send(
+                "Give me the questions in `message`, or attach a .txt file.", ephemeral=True
+            )
+        if len(text) > MAX_QUESTIONS_LEN:
+            return await interaction.followup.send(
+                f"Too long ({len(text)} characters). The limit is {MAX_QUESTIONS_LEN} so it fits in the ticket.",
+                ephemeral=True,
+            )
+        try:
+            await _save_questions(interaction.guild_id, text, interaction.user.id)
+        except Exception as e:
+            return await interaction.followup.send(f"Couldn't save: {e}", ephemeral=True)
+
+        preview = text[:1500]
+        await interaction.followup.send(
+            f"Interview questions updated. New tickets will use them.\n```\n{preview.replace('```', chr(39) * 3)}\n```"
+            "Use `/interview questions view` to see them.",
+            ephemeral=True,
+        )
+
+    @questions_group.command(name="view", description="View the current interview questions")
+    async def questions_view(self, interaction: discord.Interaction):
+        if not _is_staff(interaction):
+            return await interaction.response.send_message(
+                "Only admins and staff can do this.", ephemeral=True
+            )
+        await interaction.response.defer(ephemeral=True)
+        text = await load_questions(interaction.guild_id)
+        custom = text != DEFAULT_QUESTIONS
+        label = "Custom interview questions" if custom else "Interview questions (built-in default)"
+        await interaction.followup.send(
+            f"**{label}:**\n```\n{text[:1800].replace('```', chr(39) * 3)}\n```", ephemeral=True
+        )
+
+    @questions_group.command(name="reset", description="Go back to the built-in interview questions")
+    async def questions_reset(self, interaction: discord.Interaction):
+        if not _is_staff(interaction):
+            return await interaction.response.send_message(
+                "Only admins and staff can do this.", ephemeral=True
+            )
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await _save_questions(interaction.guild_id, None, interaction.user.id)
+        except Exception as e:
+            return await interaction.followup.send(f"Couldn't reset: {e}", ephemeral=True)
+        await interaction.followup.send("Back to the built-in interview questions.", ephemeral=True)
 
 
 async def setup(bot: commands.Bot):
