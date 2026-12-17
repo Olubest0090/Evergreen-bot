@@ -12,7 +12,7 @@ ERROR_COLOR = 0xC62828
 INFO_COLOR = 0x1565C0
 WARNING_COLOR = 0xF9A825
 
-FOOTER_TEXT = "Evergreen MILCOM"
+FOOTER_TEXT = "Evergreen Tech"
 
 
 def _base_embed(title: str, description: str, color: int) -> discord.Embed:

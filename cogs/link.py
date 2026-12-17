@@ -238,7 +238,7 @@ def build_nation_embed(
         color=0x2E7D32,
         timestamp=datetime.now(timezone.utc),
     )
-    embed.set_footer(text="Evergreen MILCOM")
+    embed.set_footer(text="Evergreen Tech")
 
     if discord_user:
         embed.set_author(
