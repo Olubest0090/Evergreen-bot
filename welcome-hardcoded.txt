@@ -1,0 +1,47 @@
+# **Welcome to the Evergreen induction process!** 
+
+If you haven't yet, please apply to the alliance in game by going to the alliance page, and clicking Join: [Alliance page](https://politicsandwar.com/alliance/join/id=15590)  
+
+After doing so please complete the following steps:
+
+1. Go to "[Edit](https://politicsandwar.com/nation/edit/)" in-game. At the bottom you'll find a place to enter your discord ID. Paste it in there and press "Save Changes". 
+
+2. Return here and type the following command into chat:
+`/register nation:Your nation name`
+This links your nation to our system.
+
+^ This command must be typed manually and exactly. **Do not copy-paste it**, and ensure your nation name is spelled correctly.
+
+3. Answer these questions here to complete your interview:
+
+```
+Q1. Are you able to check Politics & War and Discord on a daily basis?
+
+Q2. What is your timezone?
+
+Q3. Are you willing to take part in raiding and military actions as part of learning the game and growing your nation?
+
+Q4. What made you choose EVERGREEN over other alliances?
+
+Q5. Have you played Politics and War before? If so, which alliances were you part of and for how long?
+If not, what about the game interests you most?
+
+Q6. What strengths, skills, or activity can you contribute to EVERGREEN?
+
+Q7. If required, are you willing to fight alliance enemies and follow war plans during conflicts?
+
+Q8. Alliance wars may require sacrificing money or infrastructure for the greater good.
+Are you prepared to prioritize alliance objectives when necessary?
+
+Q9. **OPSEC (Operational Security)** refers to sensitive alliance information.
+All content within this Discord is considered OPSEC and must not be shared outside the alliance.
+Do you understand and accept this rule?
+
+Q10. Are you willing to follow leadership decisions and orders, particularly during wartime?
+
+Q11. If you choose to leave the alliance in the future, do you agree to clear any outstanding obligations first?
+```
+
+Once you complete all steps, <@&1467795025156116501> will review your application and proceed with the next stage.
+
+**Welcome to the Evergreen.**

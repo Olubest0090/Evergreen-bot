@@ -1,0 +1,9 @@
+EVERGREEN MENTOR UPGRADE (bot)
+
+1. cd ~/evergreen-bot
+2. unzip -o ~/storage/downloads/evergreen-bot-mentor.zip
+3. python apply_mentor_patch.py
+4. git add -A && git commit -m "Mentor AI upgrade" && git push
+
+Undo: cp cogs/ai.py.bak_mentor cogs/ai.py
+Tip: start a knowledge-channel message with "raw:" to store it exactly as pasted.
