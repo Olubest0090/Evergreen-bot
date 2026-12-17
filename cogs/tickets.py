@@ -228,16 +228,19 @@ def build_welcome_embed(
 
     if custom_template and custom_template.strip():
         # Full custom message. Support a few placeholders.
+        # Keep any ``` code fences the staff put around the questions so they
+        # render as a proper Discord code block (the box you want).
         description = (
             custom_template
             .replace("{alliance_link}", alliance_link)
             .replace("{reviewer}", reviewer_mention)
             .replace("{edit_url}", EDIT_URL)
             .replace("{applicant}", applicant.name)
-            .replace("{questions}", DEFAULT_QUESTIONS)  # in case they still use it
+            .replace("{questions}", DEFAULT_QUESTIONS)
         )
     else:
-        # Built-in structured template
+        # Built-in structured template – questions go inside a code fence,
+        # so strip any ``` that might be inside the questions themselves.
         safe_questions = DEFAULT_QUESTIONS.replace("```", "'''")
         description = DEFAULT_WELCOME_TEMPLATE.format(
             alliance_link=alliance_link,
@@ -245,9 +248,6 @@ def build_welcome_embed(
             questions=safe_questions,
             reviewer=reviewer_mention,
         )
-
-    # Escape triple-backticks that would break the embed
-    description = description.replace("```", "'''")
 
     embed = discord.Embed(
         title=f"Welcome to Evergreen 🍃 {applicant.name}",
