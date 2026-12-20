@@ -24,6 +24,7 @@ gets `analysis` and `finalists`: the few nations that could really have done it,
 fit first. Without those two numbers (the Federal Sphere path) nothing changes.
 """
 
+import asyncio
 import logging
 import math
 from dataclasses import dataclass, field
@@ -74,7 +75,41 @@ DEFENDER_SPIES_TOLERANCE = 2
 
 MAX_FINALISTS = 8
 
+# The P&W API answers "You are being rate limited" now and then. Wait and retry that page a
+# couple of times before giving up on the evidence (seconds to wait before each retry).
+RATE_LIMIT_WAITS = (3, 8)
+
 VERDICT_ORDER = {"fit": 0, "partial": 1, "unverified": 2}
+
+
+# --- Nations Locutus has named as the attacker in earlier incidents -----------------------
+# `known` maps a key to {"count": incidents it was named in, "name": str}. Keys are built with
+# known_key_id / known_key_name so a nation is found by its id, or by name if the id was missing.
+
+def known_key_id(nation_id) -> str:
+    return f"id:{int(nation_id)}"
+
+
+def known_key_name(name) -> str:
+    return "name:" + " ".join(str(name or "").casefold().split())
+
+
+def lookup_known(known, nation: dict) -> int:
+    """How many earlier incidents Locutus named this nation in (0 if never)."""
+    if not known:
+        return 0
+    keys = []
+    try:
+        keys.append(known_key_id(nation.get("id")))
+    except (TypeError, ValueError):
+        pass
+    if nation.get("nation_name"):
+        keys.append(known_key_name(nation.get("nation_name")))
+    for key in keys:
+        entry = known.get(key)
+        if entry:
+            return int(entry.get("count") or 0)
+    return 0
 
 
 def parse_last_active(value):
@@ -294,6 +329,7 @@ class SuspectReport:
     unverified_count: int = 0
     finalists_total: int = 0           # nations that passed every check
     finalists: list = field(default_factory=list)  # best MAX_FINALISTS of them, best fit first
+    known_on_list: int = 0             # finalists Locutus has named in earlier incidents
 
 
 # One page of 500 nations. Same query shape as PWApiClient.get_nations_in_score_range,
@@ -318,6 +354,21 @@ query($min: Float, $max: Float, $page: Int) {
 """
 
 
+async def _query_with_retry(query, variables):
+    """One page of the evidence query. A rate-limit answer is retried after a short wait."""
+    attempt = 0
+    while True:
+        try:
+            return await query(_EVIDENCE_QUERY, variables)
+        except Exception as exc:
+            if "rate limit" not in str(exc).lower() or attempt >= len(RATE_LIMIT_WAITS):
+                raise
+            wait = RATE_LIMIT_WAITS[attempt]
+            attempt += 1
+            log.warning("P&W rate limit on the evidence query; retry %d in %ss", attempt, wait)
+            await asyncio.sleep(wait)
+
+
 async def _fetch_evidence_nations(pw_client, min_score, max_score) -> list:
     """Every nation in range WITH spies / Spy Satellite / CIA. Raises if anything fails."""
     query = getattr(pw_client, "_query", None)
@@ -332,7 +383,7 @@ async def _fetch_evidence_nations(pw_client, min_score, max_score) -> list:
             raise RuntimeError(f"Nation pagination repeated page {page}.")
         seen_pages.add(page)
 
-        data = await query(_EVIDENCE_QUERY, {"min": min_score, "max": max_score, "page": page})
+        data = await _query_with_retry(query, {"min": min_score, "max": max_score, "page": page})
         result = data.get("nations") or {}
         all_nations.extend(result.get("data") or [])
         pagination = result.get("paginatorInfo")
@@ -354,6 +405,7 @@ async def find_spy_suspect_report(
     extra_excluded=None,
     spies_before=None,
     spies_after=None,
+    known_attackers=None,
 ):
     """
     Build a full, ranked report of nations that could have spied on `victim`.
@@ -367,7 +419,8 @@ async def find_spy_suspect_report(
        (15-60 min) and "older" (counted, not listed).
     4. Count every nation left out so nothing disappears silently.
     5. If `spies_before` and `spies_after` are given, also build `report.finalists`
-       from the evidence (see module docstring).
+       from the evidence (see module docstring). `known_attackers` (see lookup_known) puts
+       nations that Locutus named in earlier incidents first.
     """
     detected_at = detected_at or datetime.now(timezone.utc)
 
@@ -509,12 +562,12 @@ async def find_spy_suspect_report(
     report.earlier.sort(key=lambda n: n["_last_active_dt"], reverse=True)
 
     if analysis is not None:
-        _build_finalists(report, analysis)
+        _build_finalists(report, analysis, known_attackers)
 
     return report
 
 
-def _build_finalists(report: SuspectReport, analysis: LossAnalysis) -> None:
+def _build_finalists(report: SuspectReport, analysis: LossAnalysis, known_attackers=None) -> None:
     """Fill report.finalists: nations active right before the loss that pass the checks."""
     report.analysis = analysis
 
@@ -533,11 +586,14 @@ def _build_finalists(report: SuspectReport, analysis: LossAnalysis) -> None:
         else:
             if verdict == "unverified":
                 report.unverified_count += 1
+            nation["_known"] = lookup_known(known_attackers, nation)
             kept.append(nation)
 
-    kept.sort(key=lambda n: (VERDICT_ORDER[n["_verdict"]], n["_age_seconds"]))
+    # Nations Locutus named before come first, then best fit, then most recently active.
+    kept.sort(key=lambda n: (-n["_known"], VERDICT_ORDER[n["_verdict"]], n["_age_seconds"]))
     report.finalists_total = len(kept)
     report.finalists = kept[:MAX_FINALISTS]
+    report.known_on_list = sum(1 for n in report.finalists if n["_known"])
 
 
 async def find_possible_spy_suspects(pw_client, victim):
@@ -586,8 +642,12 @@ def evidence_tags(nation) -> str:
 
 def format_finalist_line(nation) -> str:
     """A suspect line plus the evidence that put the nation on the shortlist."""
-    mark = _VERDICT_MARK.get(nation.get("_verdict"), "⚪")
-    return f"{mark} {format_suspect_line(nation)}\n    ↳ {evidence_tags(nation)}"
+    known = int(nation.get("_known") or 0)
+    mark = "🎯" if known else _VERDICT_MARK.get(nation.get("_verdict"), "⚪")
+    tags = evidence_tags(nation)
+    if known:
+        tags += f" · named by Locutus in {known} earlier incident{'s' if known != 1 else ''}"
+    return f"{mark} {format_suspect_line(nation)}\n    ↳ {tags}"
 
 
 def chunk_lines(lines, max_chars: int = 3800):

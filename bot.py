@@ -56,6 +56,7 @@ INITIAL_COGS = (
     "cogs.academy",
     "cogs.configure",
     "cogs.recruit",
+    "cogs.locutus_watch",
 )
 
 

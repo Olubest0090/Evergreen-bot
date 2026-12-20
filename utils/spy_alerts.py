@@ -41,6 +41,29 @@ LIST_MAX_CHARS = 3300
 WEAK_LEADS = 5
 
 
+async def _known_attackers() -> dict:
+    """Nations Locutus named as the attacker in recent incidents. Never raises."""
+    try:
+        from utils.spy_incidents_db import fetch_known_attackers
+        return await fetch_known_attackers()
+    except Exception as exc:
+        log.warning("Could not load Locutus-confirmed attackers: %s", exc)
+        return {}
+
+
+async def _remember_alert_message(incident_id, channel, sent) -> None:
+    """Save which message was our alert, so Locutus' answer can be posted under it."""
+    message_id = getattr(sent, "id", None)
+    channel_id = getattr(channel, "id", None)
+    if not (incident_id and message_id and channel_id):
+        return
+    try:
+        from utils.spy_incidents_db import set_alert_message
+        await set_alert_message(incident_id, channel_id, message_id)
+    except Exception as exc:
+        log.warning("Could not save the alert message for incident %s: %s", incident_id, exc)
+
+
 def _summary_text(report) -> str:
     lines = [
         f"**Range:** {report.min_score:,.0f}–{report.max_score:,.0f} score · "
@@ -158,6 +181,8 @@ def _finalists_embed(report):
         "🔴 could have done all of it alone · 🟠 could have done part of it · "
         "⚪ not enough data to check"
     )
+    if getattr(report, "known_on_list", 0):
+        legend = "🎯 named by Locutus in earlier incidents · " + legend
     lines = [format_finalist_line(n) for n in report.finalists]
     body = legend + "\n\n" + "\n".join(lines)
     if total > shown:
@@ -261,6 +286,7 @@ async def handle_espionage_check(cog, guild_id, config, member, our_alliance_id)
         except Exception as exc:
             friends = {}
             log.warning("Could not load allies coalition for spy report: %s", exc)
+        known = await _known_attackers()
         report = await find_spy_suspect_report(
             cog.bot.pw_client,
             member,
@@ -268,6 +294,7 @@ async def handle_espionage_check(cog, guild_id, config, member, our_alliance_id)
             extra_excluded=friends,
             spies_before=last_spies,
             spies_after=current_spies,
+            known_attackers=known,
         )
     except Exception as exc:
         search_error = str(exc) or exc.__class__.__name__
@@ -311,15 +338,16 @@ async def handle_espionage_check(cog, guild_id, config, member, our_alliance_id)
         else:
             list_embed = _list_embed(report)
 
+    sent = None
     try:
-        await channel.send(
+        sent = await channel.send(
             content=ping or None,
             embeds=[header] + ([list_embed] if list_embed else []),
         )
     except discord.HTTPException:
         log.exception("Combined espionage alert failed for nation %s; trying header only", nation_id)
         try:
-            await channel.send(content=ping or None, embeds=[header])
+            sent = await channel.send(content=ping or None, embeds=[header])
         except discord.HTTPException:
             # Keep the old baseline so the loss is retried next cycle.
             log.exception(
@@ -345,8 +373,9 @@ async def handle_espionage_check(cog, guild_id, config, member, our_alliance_id)
         log.warning("Repeat-suspect message failed for nation %s: %s", nation_id, exc)
 
     # Incident snapshot: best effort, never blocks the alert.
+    incident_id = None
     try:
-        await save_spy_incident(
+        incident_id = await save_spy_incident(
             guild_id,
             member,
             report,
@@ -355,3 +384,6 @@ async def handle_espionage_check(cog, guild_id, config, member, our_alliance_id)
         )
     except Exception as exc:
         log.warning("Could not save spy incident snapshot: %s", exc)
+
+    # Remember our alert message so Locutus' answer can be replied under it (best effort).
+    await _remember_alert_message(incident_id, channel, sent)
