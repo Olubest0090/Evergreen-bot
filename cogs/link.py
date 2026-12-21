@@ -12,6 +12,7 @@ from discord.ui import View, Button
 
 from utils import database, embeds
 from utils.revenue import compute_revenue
+from utils import whois_tabs
 
 NATION_URL_PATTERN = re.compile(r"nation[/=]id=(\d+)|nation/(\d+)")
 
@@ -295,9 +296,19 @@ def build_nation_embed(
 
 
 class WhoisView(View):
-    def __init__(self, nation: dict, timeout: float = 180):
+    def __init__(self, nation: dict, timeout: float = 180, overview_embed=None):
         super().__init__(timeout=timeout)
         self.nation = nation
+        # Tabs (Overview / Cities / Wars) switch this message in place.
+        self.overview_embed = overview_embed
+        self._cities: list = []
+        self._city_page = 0
+        self._city_pages = 1
+        self.wars_tab.label = f"Wars ({whois_tabs.count_active_wars(nation)})"
+        self._prev_page = Button(label="◀", style=discord.ButtonStyle.secondary, row=2)
+        self._next_page = Button(label="▶", style=discord.ButtonStyle.secondary, row=2)
+        self._prev_page.callback = self._go_prev_page
+        self._next_page.callback = self._go_next_page
 
     @discord.ui.button(label="Revenue", style=discord.ButtonStyle.primary, emoji="\U0001F4B0")
     async def revenue_button(self, interaction: discord.Interaction, button: Button):
@@ -368,6 +379,80 @@ class WhoisView(View):
             body = f"**{count}/{slots}** slots\n\n*No projects found (or API flags empty).*"
         embed = embeds.info("Projects", body)
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    # ---- Tabs: Overview / Cities / Wars (they edit this message instead of posting a new one) ----
+
+    def _mark_active(self, name: str) -> None:
+        for key, button in (
+            ("overview", self.overview_tab),
+            ("cities", self.cities_tab),
+            ("wars", self.wars_tab),
+        ):
+            button.style = (
+                discord.ButtonStyle.primary if key == name else discord.ButtonStyle.secondary
+            )
+        show_pages = name == "cities" and self._city_pages > 1
+        for item in (self._prev_page, self._next_page):
+            if show_pages and item not in self.children:
+                self.add_item(item)
+            elif not show_pages and item in self.children:
+                self.remove_item(item)
+        self._prev_page.disabled = self._city_page <= 0
+        self._next_page.disabled = self._city_page >= self._city_pages - 1
+
+    async def _show_cities(self, interaction: discord.Interaction) -> None:
+        self._mark_active("cities")
+        embed = whois_tabs.build_cities_embed(self.nation, self._cities, self._city_page)
+        await interaction.edit_original_response(embed=embed, view=self)
+
+    async def _go_prev_page(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        self._city_page = max(0, self._city_page - 1)
+        await self._show_cities(interaction)
+
+    async def _go_next_page(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        self._city_page = min(self._city_pages - 1, self._city_page + 1)
+        await self._show_cities(interaction)
+
+    @discord.ui.button(label="Overview", style=discord.ButtonStyle.primary, emoji="🏠", row=1)
+    async def overview_tab(self, interaction: discord.Interaction, button: Button):
+        await interaction.response.defer()
+        self._mark_active("overview")
+        embed = self.overview_embed or interaction.message.embeds[0]
+        await interaction.edit_original_response(embed=embed, view=self)
+
+    @discord.ui.button(label="Cities", style=discord.ButtonStyle.secondary, emoji="🏙️", row=1)
+    async def cities_tab(self, interaction: discord.Interaction, button: Button):
+        await interaction.response.defer()
+        try:
+            self._cities = await whois_tabs.fetch_cities(
+                interaction.client.pw_client, self.nation["id"]
+            )
+        except Exception as e:
+            await interaction.followup.send(
+                embed=embeds.error("Cities Unavailable", f"Could not load the cities: `{e}`"),
+                ephemeral=True,
+            )
+            return
+        self._city_page = 0
+        self._city_pages = whois_tabs.page_count(self._cities)
+        await self._show_cities(interaction)
+
+    @discord.ui.button(label="Wars", style=discord.ButtonStyle.secondary, emoji="⚔️", row=1)
+    async def wars_tab(self, interaction: discord.Interaction, button: Button):
+        await interaction.response.defer()
+        try:
+            wars = await whois_tabs.fetch_wars(interaction.client.pw_client, self.nation["id"])
+        except Exception as e:
+            await interaction.followup.send(
+                embed=embeds.error("Wars Unavailable", f"Could not load the wars: `{e}`"),
+                ephemeral=True,
+            )
+            return
+        self._mark_active("wars")
+        embed = whois_tabs.build_wars_embed(self.nation, wars)
+        await interaction.edit_original_response(embed=embed, view=self)
 
 
 
@@ -594,7 +679,7 @@ class Link(commands.Cog):
                 def_count=def_count,
                 discord_user=discord_user
             )
-            view = WhoisView(nation_data)
+            view = WhoisView(nation_data, overview_embed=embed)
             await interaction.followup.send(embed=embed, view=view)
 
         except Exception as e:
