@@ -51,6 +51,8 @@ query($id: [Int]) {{
 """
 RADIATION_QUERY = "{ game_info { radiation { north_america south_america europe africa asia australia antarctica } } }"
 COLORS_QUERY = "{ colors { color turn_bonus } }"
+RESEARCH_QUERY = ("query($id: [Int]) { nations(id: $id, first: 1) { data { military_research { "
+                  "ground_capacity ground_cost air_capacity air_cost naval_capacity naval_cost } } } }")
 TREASURES_QUERY = "{ treasures { bonus nation { id alliance_id } } }"
 PRICES_QUERY = ("{ tradeprices(first: 1) { data { food coal oil uranium iron bauxite lead gasoline "
                 "munitions steel aluminum } } }")
@@ -128,6 +130,14 @@ async def compute_revenue_locutus(nation: dict, session) -> dict:
         except Exception as e:
             notes.append(f"treasure data unavailable, treasure bonus left out ({str(e)[:60]})")
 
+    # Military research levels: Locutus uses them in the unit upkeep.
+    research: dict = {}
+    try:
+        research = (await _post(session, RESEARCH_QUERY, {"id": [int(raw["id"])]}))["nations"]["data"][0].get(
+            "military_research") or {}
+    except Exception as e:
+        notes.append(f"military research unavailable, research upkeep left out ({str(e)[:60]})")
+
     wars = (raw.get("offensive_wars") or []) + (raw.get("defensive_wars") or [])
     at_war = any(_is_active_war(w) for w in wars)
 
@@ -145,6 +155,7 @@ async def compute_revenue_locutus(nation: dict, session) -> dict:
         "vm_turns": int(raw.get("vacation_mode_turns") or 0),
         "alliance_treasures": alliance_treasures,
         "nation_treasure_bonuses": nation_bonuses,
+        "research": research,
     })
 
     prices = dict(FALLBACK_PRICES)
@@ -170,7 +181,6 @@ async def compute_revenue_locutus(nation: dict, session) -> dict:
             f"crime {st['avg_crime']:.1f}%, disease {st['avg_disease']:.1f}%, pollution {st['avg_pollution']:.0f}, "
             f"infra {st['avg_infra']:,.0f}, land {st['avg_land']:,.0f}, powered {st['powered']}/{st['cities']}, "
             f"income modifier x{result.gross_modifier + result.treasure_bonus_pct:.4f}"))
-    notes.append("military research upkeep not included")
     return {
         "production": production,
         "consumption": consumption,

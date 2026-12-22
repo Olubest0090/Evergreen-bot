@@ -50,6 +50,10 @@ def city_from_api(raw: dict, now_ms: float) -> tuple:
     created = parse_epoch_ms(raw.get("date"))
     age_days = max(1, int((now_ms - created) // 86_400_000)) if created else 1
     nuked = parse_epoch_ms(raw.get("nuke_date"))
+    # The API fills never-nuked cities with junk dates (years 2122-2130, or -0001). A nuke can only
+    # have landed in the past, so a date later than now means "never nuked".
+    if nuked is not None and nuked > now_ms:
+        nuked = None
     nuke_pol = nuke_pollution(turn_of(now_ms), turn_of(nuked)) if nuked else 0
     buildings = {k: int(raw.get(k) or 0) for k in CITY_BUILDING_FIELDS}
     city = City(buildings=buildings, infra=float(raw.get("infrastructure") or 0),
@@ -127,6 +131,8 @@ def compute_nation_revenue(data: dict, *, now_ms: Optional[float] = None, turns:
     mil_buf = new_buffer()
     factor = nation.military_upkeep_factor(policy, gsa, bda) * turns / 12
     military.add_all_upkeep(mil_buf, data.get("units") or {}, bool(data.get("at_war")), -factor)
+    military.add_research_upkeep(mil_buf, data.get("units") or {}, bool(data.get("at_war")),
+                                 data.get("research") or {})
 
     total = [c + m for c, m in zip(city_buf, mil_buf)]
     total[R.MONEY] += trade

@@ -205,7 +205,7 @@ def test_a_city_summary_line_is_shown_first():
     assert first.startswith("2 cities, population ") and "avg commerce" in first and "powered 2/2" in first
     assert "income modifier x1.0100" in first
     assert r["stats"]["population"] > 0 and r["stats"]["cities"] == 2
-    assert r["notes"][-1] == "military research upkeep not included"
+    assert "military research upkeep not included" not in r["notes"]   # research is now included
 
 
 def test_the_button_text_patch_is_in_place():
