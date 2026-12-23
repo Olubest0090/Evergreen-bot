@@ -1,6 +1,6 @@
 """Cities and Wars tabs for /whois.
 
-Pure helpers: fetch the extra data a tab needs and build its embed. The buttons live in
+Pure helpers: fetch the extra data a tab needs and build its embed (Cities, Wars, Military). The buttons live in
 cogs/link.py (WhoisView); this module never touches Discord interactions, so it is easy to test.
 
 Why a separate fetch: the nation that /whois already loads has no barracks/factory per city and
@@ -32,6 +32,19 @@ WAR_OPTIONAL = (
     "war_type", "att_resistance", "def_resistance",
     "ground_control", "air_superiority", "naval_blockade", "acronym",
 )
+
+# Military tab: unit, API field, building, units per building, max buildings per city, research key,
+# units added per research level. Numbers checked against the PoliticsAndWarBot Military tab for a
+# 32-city nation (max 480,000 soldiers / 40,000 tanks / 2,550 aircraft / 485 ships).
+MILITARY_UNITS = (
+    ("Soldiers", "soldiers", "barracks", 3000, 5, "ground_capacity", 3000),
+    ("Tanks", "tanks", "factory", 250, 5, "ground_capacity", 250),
+    ("Aircraft", "aircraft", "hangar", 15, 5, "air_capacity", 15),
+    ("Ships", "ships", "drydock", 5, 3, "naval_capacity", 5),
+)
+MILITARY_CITY_OPTIONAL = ("powered", "barracks", "factory", "hangar", "drydock")
+MILITARY_RESEARCH_KEYS = ("ground_capacity", "air_capacity", "naval_capacity")
+MILITARY_OPTIONAL = set(MILITARY_CITY_OPTIONAL) | set(MILITARY_RESEARCH_KEYS) | {"military_research"}
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +111,36 @@ async def fetch_wars(pw_client, nation_id: int) -> dict:
     return {
         "offensive": [w for w in (nation.get("offensive_wars") or []) if _active(w)],
         "defensive": [w for w in (nation.get("defensive_wars") or []) if _active(w)],
+    }
+
+
+async def fetch_military(pw_client, nation_id: int) -> dict:
+    """Units, research levels and each city's military buildings for the Military tab.
+
+    Returns {"units": {...}, "research": {...}, "cities": [...]}. Research is {} if the API will not give it.
+    """
+    def build(dropped):
+        city = ["id"] + [f for f in MILITARY_CITY_OPTIONAL if f not in dropped]
+        research = [f for f in MILITARY_RESEARCH_KEYS if f not in dropped]
+        research_block = (
+            "military_research { " + " ".join(research) + " } "
+            if research and "military_research" not in dropped else ""
+        )
+        return (
+            "query($id: [Int]) { nations(id: $id, first: 1) { data { id soldiers tanks aircraft ships "
+            "missiles nukes spies " + research_block + "cities { " + " ".join(city) + " } } } }"
+        )
+
+    data, _ = await _query_dropping(
+        pw_client, build, set(MILITARY_OPTIONAL), {"id": [int(nation_id)]}, required=("id",)
+    )
+    nations = (data.get("nations") or {}).get("data") or []
+    nation = nations[0] if nations else {}
+    return {
+        "units": {k: _to_int(nation.get(k)) for k in
+                  ("soldiers", "tanks", "aircraft", "ships", "missiles", "nukes", "spies")},
+        "research": {k: _to_int(v) for k, v in (nation.get("military_research") or {}).items()},
+        "cities": nation.get("cities") or [],
     }
 
 
@@ -285,6 +328,89 @@ def build_wars_embed(nation: dict, wars: dict):
         name="Legend",
         value="GC ground control · AS air superiority · NB blockade · "
               "✅ held by this nation · ❌ held by the enemy",
+        inline=False,
+    )
+    embed.set_footer(text=_footer(nation))
+    return embed
+
+
+# ---------------------------------------------------------------------------
+# Military tab
+# ---------------------------------------------------------------------------
+
+def military_rows(data: dict) -> list[dict]:
+    """One row per unit: count, cap (buildings in POWERED cities + research), max (every city at
+    5/5/5/3 + research) and percent of max."""
+    cities = data.get("cities") or []
+    research = data.get("research") or {}
+    units = data.get("units") or {}
+    rows = []
+    for label, unit, building, per_building, max_per_city, research_key, per_level in MILITARY_UNITS:
+        level = _to_int(research.get(research_key))
+        bonus = level * per_level
+        powered_buildings = sum(
+            _to_int(c.get(building)) for c in cities if c.get("powered") is not False
+        )
+        cap = powered_buildings * per_building + bonus
+        maximum = len(cities) * max_per_city * per_building + bonus
+        count = _to_int(units.get(unit))
+        rows.append({
+            "label": label, "count": count, "cap": cap, "max": maximum,
+            "pct": (round(100 * count / maximum) if maximum else None),
+        })
+    return rows
+
+
+def format_military_table(rows: list[dict]) -> str:
+    """Two lines per unit so no row wraps on a phone."""
+    lines = [f"{'Unit':<9}{'Count':>8}{'Cap':>10}", f"{'':<9}{'Max':>8}{'%':>10}"]
+    for r in rows:
+        pct = "-" if r["pct"] is None else f"{r['pct']}%"
+        lines.append(f"{r['label']:<9}{r['count']:>8,}{r['cap']:>10,}")
+        lines.append(f"{'':<9}{r['max']:>8,}{pct:>10}")
+    return "\n".join(lines)
+
+
+def military_build(cities: list) -> dict:
+    """Average military buildings per city and the MMR[Build] string (rounded averages, max 5553)."""
+    n = len(cities)
+    if not n:
+        return {"avg": (0.0, 0.0, 0.0, 0.0), "mmr": "0000"}
+    avg = tuple(sum(_to_int(c.get(b)) for c in cities) / n
+                for b in ("barracks", "factory", "hangar", "drydock"))
+    return {"avg": avg, "mmr": "".join(str(int(a + 0.5)) for a in avg)}
+
+
+def build_military_embed(nation: dict, data: dict):
+    rows = military_rows(data)
+    build = military_build(data.get("cities") or [])
+    units = data.get("units") or {}
+    research = data.get("research") or {}
+    embed = discord.Embed(
+        title=_title(nation, "Military"),
+        url=NATION_URL.format(nation.get("id")),
+        color=EMBED_COLOR,
+    )
+    embed.description = (
+        "```\n" + format_military_table(rows) + "\n```\n"
+        "*Cap = buildings in powered cities + research. "
+        "Max = every city at 5/5/5/3 + research.*"
+    )
+    b, f, h, d = build["avg"]
+    embed.add_field(
+        name="Build (per city)",
+        value=f"`{b:.1f}/{f:.1f}/{h:.1f}/{d:.1f}` barracks/factory/hangar/drydock\n"
+              f"MMR[Build] `{build['mmr']}`",
+        inline=False,
+    )
+    embed.add_field(name="Missiles", value=f"{units.get('missiles', 0):,}", inline=True)
+    embed.add_field(name="Nukes", value=f"{units.get('nukes', 0):,}", inline=True)
+    embed.add_field(name="Spies", value=f"{units.get('spies', 0):,}", inline=True)
+    embed.add_field(
+        name="Research (capacity)",
+        value=(f"Ground {_to_int(research.get('ground_capacity'))} · "
+               f"Air {_to_int(research.get('air_capacity'))} · "
+               f"Naval {_to_int(research.get('naval_capacity'))}"),
         inline=False,
     )
     embed.set_footer(text=_footer(nation))

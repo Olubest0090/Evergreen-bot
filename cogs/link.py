@@ -13,6 +13,7 @@ from discord.ui import View, Button
 from utils import database, embeds
 from utils.revenue import compute_revenue
 from utils import whois_tabs
+from utils import whois_persistent
 
 NATION_URL_PATTERN = re.compile(r"nation[/=]id=(\d+)|nation/(\d+)")
 
@@ -679,7 +680,9 @@ class Link(commands.Cog):
                 def_count=def_count,
                 discord_user=discord_user
             )
-            view = WhoisView(nation_data, overview_embed=embed)
+            view = whois_persistent.build_view(
+                nation_data, "overview", user_id=getattr(discord_user, "id", 0)
+            )
             await interaction.followup.send(embed=embed, view=view)
 
         except Exception as e:
@@ -791,4 +794,5 @@ class Link(commands.Cog):
 
 
 async def setup(bot: commands.Bot):
+    bot.add_dynamic_items(whois_persistent.WhoisButton)
     await bot.add_cog(Link(bot))

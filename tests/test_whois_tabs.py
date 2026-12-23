@@ -215,6 +215,99 @@ def test_slots_and_button_count():
     assert wt.count_active_wars(nation) == 2 and wt.count_active_wars({}) == 0
 
 
+
+# --- the Military tab (numbers from the PoliticsAndWarBot Military tab, 32-city nation) -------------------
+def mil_cities(barracks_total=129, factory_total=142, drydocks=3, powered=True, n=32):
+    def spread(total):
+        out = [5] * (total // 5) + [total % 5]
+        return out + [0] * (n - len(out))
+    b, f = spread(barracks_total), spread(factory_total)
+    return [{"id": str(i), "powered": powered, "barracks": b[i], "factory": f[i], "hangar": 5, "drydock": drydocks}
+            for i in range(n)]
+
+
+MIL_DATA = {"units": {"soldiers": 160931, "tanks": 8860, "aircraft": 2550, "ships": 480, "missiles": 21,
+                      "nukes": 4, "spies": 60},
+            "research": {"ground_capacity": 0, "air_capacity": 10, "naval_capacity": 1}, "cities": mil_cities()}
+
+
+def test_military_rows_match_the_pnw_bot():
+    rows = {r["label"]: r for r in wt.military_rows(MIL_DATA)}
+    assert (rows["Soldiers"]["cap"], rows["Soldiers"]["max"], rows["Soldiers"]["pct"]) == (387000, 480000, 34)
+    assert (rows["Tanks"]["cap"], rows["Tanks"]["max"], rows["Tanks"]["pct"]) == (35500, 40000, 22)
+    assert (rows["Aircraft"]["cap"], rows["Aircraft"]["max"], rows["Aircraft"]["pct"]) == (2550, 2550, 100)
+    assert (rows["Ships"]["cap"], rows["Ships"]["max"], rows["Ships"]["pct"]) == (485, 485, 99)
+
+
+def test_unpowered_cities_lower_the_cap_but_not_the_max():
+    cities = mil_cities()
+    cities[0]["powered"] = False
+    rows = {r["label"]: r for r in wt.military_rows(dict(MIL_DATA, cities=cities))}
+    assert rows["Soldiers"]["cap"] == 387000 - 5 * 3000 and rows["Soldiers"]["max"] == 480000
+    assert rows["Ships"]["cap"] == 485 - 3 * 5
+
+
+def test_research_adds_one_buildings_worth_per_level():
+    data = dict(MIL_DATA, research={"ground_capacity": 2, "air_capacity": 0, "naval_capacity": 0})
+    rows = {r["label"]: r for r in wt.military_rows(data)}
+    assert rows["Soldiers"]["max"] == 480000 + 2 * 3000 and rows["Tanks"]["max"] == 40000 + 2 * 250
+    assert rows["Aircraft"]["max"] == 32 * 5 * 15 and rows["Ships"]["max"] == 32 * 3 * 5
+
+
+def test_military_table_never_needs_a_wide_screen():
+    table = wt.format_military_table(wt.military_rows(MIL_DATA))
+    assert max(len(line) for line in table.splitlines()) <= 28
+    lines = table.splitlines()
+    assert lines[2].split() == ["Soldiers", "160,931", "387,000"] and lines[3].split() == ["480,000", "34%"]
+
+
+def test_build_per_city_and_mmr_build():
+    build = wt.military_build(MIL_DATA["cities"])
+    assert [round(x, 2) for x in build["avg"]] == [4.03, 4.44, 5.0, 3.0] and build["mmr"] == "4453"
+    assert wt.military_build(mil_cities(n=32, barracks_total=160, factory_total=160))["mmr"] == "5553"
+    assert wt.military_build([])["mmr"] == "0000"
+
+
+def test_military_embed_layout():
+    e = wt.build_military_embed({"id": 756196, "nation_name": "NigeriaA"}, MIL_DATA)
+    assert e.title == "NigeriaA · Military" and "Cap = buildings in powered cities" in e.description
+    fields = dict(e.fields)
+    assert "4.0/4.4/5.0/3.0" in fields["Build (per city)"] and "MMR[Build] `4453`" in fields["Build (per city)"]
+    assert fields["Missiles"] == "21" and fields["Nukes"] == "4" and fields["Spies"] == "60"
+    assert fields["Research (capacity)"] == "Ground 0 · Air 10 · Naval 1"
+    assert "Nation ID 756196" in e.footer
+
+
+def test_military_with_no_cities_or_research_does_not_crash():
+    e = wt.build_military_embed({"id": 1, "nation_name": "A"}, {"units": {}, "research": {}, "cities": []})
+    assert "-" in e.description and dict(e.fields)["Missiles"] == "0"
+
+
+def _military_reply(**kw):
+    nation = {"id": 1, "soldiers": 5, "tanks": 4, "aircraft": 3, "ships": 2, "missiles": 1, "nukes": 0, "spies": 9,
+              "military_research": {"ground_capacity": 1, "air_capacity": 2, "naval_capacity": 3},
+              "cities": [{"id": 1, "powered": True, "barracks": 5, "factory": 5, "hangar": 5, "drydock": 3}]}
+    nation.update(kw)
+    return {"nations": {"data": [nation]}}
+
+
+def test_fetch_military_reads_units_research_and_cities():
+    got = asyncio.run(wt.fetch_military(FakeClient([_military_reply()]), 1))
+    assert got["units"]["spies"] == 9 and got["research"] == {"ground_capacity": 1, "air_capacity": 2, "naval_capacity": 3}
+    assert got["cities"][0]["barracks"] == 5
+
+
+def test_fetch_military_drops_rejected_fields_and_survives_without_research():
+    err = RuntimeError('Cannot query field "military_research" on type "Nation".')
+    client = FakeClient([err, _military_reply(military_research=None)])
+    got = asyncio.run(wt.fetch_military(client, 1))
+    assert "military_research" in client.queries[0] and "military_research" not in client.queries[1]
+    assert got["research"] == {}
+    err2 = RuntimeError('Cannot query field "powered" on type "City".')
+    client2 = FakeClient([err2, _military_reply()])
+    asyncio.run(wt.fetch_military(client2, 1))
+    assert "powered" in client2.queries[0] and "powered" not in client2.queries[1]
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
