@@ -74,6 +74,12 @@ class SelfRole(commands.Cog):
         emoji3="Third emoji", role3="Role for the third emoji",
         emoji4="Fourth emoji", role4="Role for the fourth emoji",
         emoji5="Fifth emoji", role5="Role for the fifth emoji",
+        emoji6="Emoji 6", role6="Role for emoji 6",
+        emoji7="Emoji 7", role7="Role for emoji 7",
+        emoji8="Emoji 8", role8="Role for emoji 8",
+        emoji9="Emoji 9", role9="Role for emoji 9",
+        emoji10="Emoji 10", role10="Role for emoji 10",
+        emoji11="Emoji 11", role11="Role for emoji 11",
     )
     async def create(
         self,
@@ -90,6 +96,18 @@ class SelfRole(commands.Cog):
         role4: Optional[discord.Role] = None,
         emoji5: Optional[str] = None,
         role5: Optional[discord.Role] = None,
+        emoji6: Optional[str] = None,
+        role6: Optional[discord.Role] = None,
+        emoji7: Optional[str] = None,
+        role7: Optional[discord.Role] = None,
+        emoji8: Optional[str] = None,
+        role8: Optional[discord.Role] = None,
+        emoji9: Optional[str] = None,
+        role9: Optional[discord.Role] = None,
+        emoji10: Optional[str] = None,
+        role10: Optional[discord.Role] = None,
+        emoji11: Optional[str] = None,
+        role11: Optional[discord.Role] = None,
     ):
         async def fail(text: str):
             await interaction.followup.send(f"❌ {text}", ephemeral=True)
@@ -105,7 +123,8 @@ class SelfRole(commands.Cog):
             return await fail("Here I need: View Channel, Embed Links, Add Reactions, Read Message History.")
 
         pairs, seen_emojis, seen_roles = [], set(), set()
-        raw = ((emoji1, role1), (emoji2, role2), (emoji3, role3), (emoji4, role4), (emoji5, role5))
+        raw = ((emoji1, role1), (emoji2, role2), (emoji3, role3), (emoji4, role4), (emoji5, role5),
+               (emoji6, role6), (emoji7, role7), (emoji8, role8), (emoji9, role9), (emoji10, role10), (emoji11, role11))
         for number, (emoji, role) in enumerate(raw, start=1):
             if emoji is None and role is None:
                 continue
