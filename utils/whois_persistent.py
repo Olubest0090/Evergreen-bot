@@ -11,14 +11,16 @@ and is registered once at startup as a discord.py DynamicItem (discord.py 2.4). 
 late and even after a bot restart, matches that id, fetches fresh data for the nation and edits the
 message. Nothing is kept in memory, so there is no timeout.
 
-Tabs (they edit the same message): Overview, Military, Cities, Wars.
-Actions (private replies): Revenue, Timers, Projects. These reuse the existing WhoisView handlers in
-cogs/link.py, so their output is unchanged.
+All seven buttons are tabs: they edit the same message and the open one turns blue.
+Overview, Military, Cities and Wars are built here. Revenue, Timers and Projects reuse the existing
+WhoisView handlers in cogs/link.py: those build an embed and send it privately, so it is captured
+and shown in the message instead. Their output is unchanged.
 """
 from __future__ import annotations
 
 import logging
 import re
+import types
 
 import discord
 
@@ -26,8 +28,9 @@ from utils import database, embeds, whois_tabs
 
 log = logging.getLogger("evergreen.whois")
 
-TABS = ("overview", "military", "cities", "wars")
-ACTIONS = ("revenue", "timers", "projects")
+TABS = ("overview", "military", "cities", "wars", "revenue", "timers", "projects")
+FIRST_ROW = ("overview", "military", "cities", "wars")      # the rest go on the second row
+OLD_HANDLER_TABS = ("revenue", "timers", "projects")         # built by the existing WhoisView handlers
 LABELS = {
     "overview": "Overview", "military": "Military", "cities": "Cities", "wars": "Wars",
     "revenue": "Revenue", "timers": "Timers", "projects": "Projects",
@@ -37,7 +40,7 @@ EMOJIS = {
     "revenue": "💰", "timers": "⏱️", "projects": "🏗️",
 }
 TEMPLATE = r"whois:(?P<tab>[a-z]+):(?P<nation>\d+):(?P<user>\d+):(?P<page>\d+)"
-ACTION_HANDLERS = {"revenue": "revenue_button", "timers": "timers_button", "projects": "projects_button"}
+OLD_HANDLERS = {"revenue": "revenue_button", "timers": "timers_button", "projects": "projects_button"}
 
 
 def make_custom_id(tab: str, nation_id, user_id=0, page=0) -> str:
@@ -83,15 +86,14 @@ class WhoisButton(discord.ui.DynamicItem[discord.ui.Button], template=TEMPLATE):
 
 def build_view(nation: dict, active: str = "overview", user_id: int = 0, page: int = 0,
                pages: int = 1) -> discord.ui.View:
-    """The message's buttons: tabs on row 1, private actions on row 2, city pages on row 3."""
+    """The message's buttons: seven tabs on two rows (the open one is blue), city pages on a third."""
     nation_id = int(nation["id"])
     view = discord.ui.View(timeout=None)
     for tab in TABS:
         label = f"Wars ({whois_tabs.count_active_wars(nation)})" if tab == "wars" else None
         style = discord.ButtonStyle.primary if tab == active else discord.ButtonStyle.secondary
-        view.add_item(WhoisButton(tab, nation_id, user_id, 0, label=label, style=style, row=0))
-    for action in ACTIONS:
-        view.add_item(WhoisButton(action, nation_id, user_id, 0, row=1))
+        view.add_item(WhoisButton(tab, nation_id, user_id, 0, label=label, style=style,
+                                  row=0 if tab in FIRST_ROW else 1))
     if active == "cities" and pages > 1:
         page = max(0, min(page, pages - 1))
         view.add_item(WhoisButton("cities", nation_id, user_id, max(page - 1, 0), label="◀", no_emoji=True,
@@ -121,6 +123,8 @@ async def render_tab(interaction: discord.Interaction, tab: str, nation_id: int,
         embed = whois_tabs.build_cities_embed(nation, cities, page)
     elif tab == "wars":
         embed = whois_tabs.build_wars_embed(nation, await whois_tabs.fetch_wars(pw, nation_id))
+    elif tab in OLD_HANDLER_TABS:
+        embed = await capture_old_handler(interaction, tab, nation)
     else:
         from cogs import link as link_cog       # imported late: cogs.link imports this module
         offensive = sum(1 for w in (nation.get("offensive_wars") or []) if (w.get("turns_left") or 0) > 0)
@@ -131,44 +135,58 @@ async def render_tab(interaction: discord.Interaction, tab: str, nation_id: int,
     return embed, build_view(nation, tab, user_id, page, pages)
 
 
-class _DeferredResponse:
-    """Stands in for interaction.response once the interaction has already been deferred, so the
-    existing WhoisView handlers (which defer or send_message themselves) work unchanged."""
+class _Captured:
+    """What an old handler tried to send."""
+
+    def __init__(self):
+        self.embeds, self.texts = [], []
+
+    def add(self, *args, embed=None, embeds=None, content=None, **kwargs):
+        if embed is not None:
+            self.embeds.append(embed)
+        if embeds:
+            self.embeds.extend(embeds)
+        text = content if content is not None else (args[0] if args and isinstance(args[0], str) else None)
+        if text:
+            self.texts.append(text)
+
+
+class _CapturingInteraction:
+    """Stands in for the interaction while an old WhoisView handler runs. The real interaction has
+    already been deferred for the message edit, so defer() does nothing, and whatever the handler
+    would have sent is collected instead of posted."""
 
     def __init__(self, interaction):
         self._interaction = interaction
+        self.captured = _Captured()
+        captured = self.captured
 
-    async def defer(self, **kwargs):
-        return None
+        async def defer(**kwargs):
+            return None
 
-    async def send_message(self, *args, **kwargs):
-        return await self._interaction.followup.send(*args, **kwargs)
+        async def send(*args, **kwargs):
+            captured.add(*args, **kwargs)
 
-
-class _AlreadyDeferred:
-    def __init__(self, interaction):
-        self._interaction = interaction
-        self.response = _DeferredResponse(interaction)
+        self.response = types.SimpleNamespace(defer=defer, send_message=send)
+        self.followup = types.SimpleNamespace(send=send)
 
     def __getattr__(self, name):
         return getattr(self._interaction, name)
 
 
-async def run_action(interaction: discord.Interaction, action: str, nation_id: int) -> None:
-    """Revenue / Timers / Projects: a private reply built by the existing WhoisView handlers."""
+async def capture_old_handler(interaction: discord.Interaction, tab: str, nation: dict):
+    """Run the existing Revenue / Timers / Projects handler and return the embed it built."""
     from cogs import link as link_cog
-    await interaction.response.defer(ephemeral=True)
-    nation = await interaction.client.pw_client.get_nation(nation_id)
-    if not nation:
-        raise RuntimeError("that nation no longer exists")
-    handler = getattr(link_cog.WhoisView, ACTION_HANDLERS[action])
-    await handler(link_cog.WhoisView(nation), _AlreadyDeferred(interaction), None)
+    handler = getattr(link_cog.WhoisView, OLD_HANDLERS[tab])
+    fake = _CapturingInteraction(interaction)
+    await handler(link_cog.WhoisView(nation), fake, None)
+    if fake.captured.embeds:
+        return fake.captured.embeds[0]
+    # the revenue handler reports a failure as plain text
+    raise RuntimeError(fake.captured.texts[0] if fake.captured.texts else f"{tab} gave no result")
 
 
 async def handle_click(interaction: discord.Interaction, tab: str, nation_id: int, user_id: int, page: int) -> None:
-    if tab in ACTIONS:
-        await run_action(interaction, tab, nation_id)
-        return
     await interaction.response.defer()
     embed, view = await render_tab(interaction, tab, nation_id, user_id, page)
     await interaction.edit_original_response(embed=embed, view=view)

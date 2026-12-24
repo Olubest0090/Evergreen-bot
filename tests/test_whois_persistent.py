@@ -82,21 +82,26 @@ CALLS = []
 
 
 class FakeWhoisView:
+    REVENUE_FAILS = False
+
     def __init__(self, nation):
         self.nation = nation
 
     async def revenue_button(self, interaction, button):          # the real one defers, then replies
         await interaction.response.defer(ephemeral=True)
-        await interaction.followup.send(embed="revenue-embed", ephemeral=True)
         CALLS.append(("revenue", self.nation["id"], interaction.client.http_session))
+        if FakeWhoisView.REVENUE_FAILS:                            # ...and reports a failure as plain text
+            await interaction.followup.send("Error calculating revenue: `boom`", ephemeral=True)
+            return
+        await interaction.followup.send(embed=FakeEmbed(title="Nation Revenue"), ephemeral=True)
 
     async def timers_button(self, interaction, button):           # the real ones reply directly
-        await interaction.response.send_message(embed="timers-embed", ephemeral=True)
         CALLS.append(("timers", self.nation["id"], None))
+        await interaction.response.send_message(embed=FakeEmbed(title="Nation Timers"), ephemeral=True)
 
     async def projects_button(self, interaction, button):
-        await interaction.response.send_message(embed="projects-embed", ephemeral=True)
         CALLS.append(("projects", self.nation["id"], None))
+        await interaction.response.send_message(embed=FakeEmbed(title="Projects"), ephemeral=True)
 
 
 def _fake_build_nation_embed(nation, off, dfn, member):
@@ -207,13 +212,20 @@ def test_view_has_no_timeout_and_the_right_buttons():
         "Overview", "Military", "Cities", "Wars (2)", "Revenue", "Timers", "Projects"]
     assert [c.row for c in view.children] == [0, 0, 0, 0, 1, 1, 1]
     assert ids(view)[0] == "whois:overview:756196:42:0" and len(set(ids(view))) == 7
-    assert [c.style for c in view.children[:4]] == ["secondary", "primary", "secondary", "secondary"]
+    assert [c.style for c in view.children] == ["secondary", "primary"] + ["secondary"] * 5
 
 
 def test_every_tab_marks_itself_active():
+    assert wp.TABS == ("overview", "military", "cities", "wars", "revenue", "timers", "projects")
     for index, tab in enumerate(wp.TABS):
-        styles = [c.style for c in wp.build_view(NATION, tab).children[:4]]
+        styles = [c.style for c in wp.build_view(NATION, tab).children[:7]]
         assert styles.count("primary") == 1 and styles[index] == "primary", tab
+
+
+def test_revenue_has_the_same_colors_as_every_other_tab():
+    for active in wp.TABS:
+        children = {c.label.split(" ")[0]: c for c in wp.build_view(NATION, active).children}
+        assert children["Revenue"].style == ("primary" if active == "revenue" else "secondary")
 
 
 def test_page_buttons_only_for_a_long_cities_list():
@@ -281,21 +293,43 @@ def test_a_failed_lookup_is_reported_privately_and_the_message_is_left_alone():
         assert i.followups[0]["embed"].title == "Could Not Load"
 
 
-# ---- the private buttons reuse the old handlers --------------------------------------------------------------
-def test_revenue_timers_projects_use_the_existing_handlers_with_one_private_reply():
-    for action in wp.ACTIONS:
+# ---- Revenue / Timers / Projects: the old handlers, shown in the message ------------------------------------
+def test_revenue_timers_projects_are_tabs_that_edit_the_message():
+    expected = {"revenue": "Nation Revenue", "timers": "Nation Timers", "projects": "Projects"}
+    for tab, title in expected.items():
         CALLS.clear()
-        i = click(wp.make_custom_id(action, 756196), FakePW())
-        assert i.deferred == [{"ephemeral": True}], action          # deferred once, privately
-        assert i.edits == [] and len(i.followups) == 1 and i.followups[0]["ephemeral"] is True
-        assert CALLS and CALLS[0][0] == action and CALLS[0][1] == 756196
-    assert click(wp.make_custom_id("revenue", 756196), FakePW()).followups[0]["embed"] == "revenue-embed"
-    assert click(wp.make_custom_id("timers", 756196), FakePW()).followups[0]["embed"] == "timers-embed"
+        i = click(wp.make_custom_id(tab, 756196, 7), FakePW())
+        assert i.deferred == [{}], tab                               # one public defer, like every tab
+        assert i.sent == [] and i.followups == [], tab              # nothing private is posted
+        assert len(i.edits) == 1 and i.edits[0]["embed"].title == title
+        view = i.edits[0]["view"]
+        assert view.timeout is None and len(view.children) == 7
+        assert [c.style for c in view.children].count("primary") == 1
+        assert [c.label for c in view.children if c.style == "primary"] == [tab.title()]
+        assert CALLS == [(tab, 756196, "session" if tab == "revenue" else None)]
 
 
-def test_a_failed_action_is_reported_privately():
-    i = click(wp.make_custom_id("revenue", 756196), FakePW(fail=True))
-    assert len(i.followups) == 1 and i.followups[0]["embed"].title == "Could Not Load" and not i.sent
+def test_a_revenue_failure_is_reported_privately_and_the_message_is_left_alone():
+    FakeWhoisView.REVENUE_FAILS = True
+    try:
+        i = click(wp.make_custom_id("revenue", 756196), FakePW())
+    finally:
+        FakeWhoisView.REVENUE_FAILS = False
+    assert i.edits == [] and len(i.followups) == 1 and i.followups[0]["ephemeral"] is True
+    assert i.followups[0]["embed"].title == "Could Not Load"
+    assert "Error calculating revenue" in i.followups[0]["embed"].description
+
+
+def test_a_failed_lookup_for_the_old_handlers_is_reported_privately():
+    for tab in wp.OLD_HANDLER_TABS:
+        i = click(wp.make_custom_id(tab, 756196), FakePW(fail=True))
+        assert i.edits == [] and len(i.followups) == 1 and i.followups[0]["embed"].title == "Could Not Load"
+
+
+def test_old_buttons_from_before_this_change_still_work_as_tabs():
+    """Messages posted earlier have revenue/timers/projects buttons with the same ids."""
+    i = click("whois:timers:756196:0:0", FakePW())
+    assert i.edits[0]["embed"].title == "Nation Timers" and i.followups == []
 
 
 if __name__ == "__main__":
