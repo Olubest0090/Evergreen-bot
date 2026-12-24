@@ -57,6 +57,7 @@ INITIAL_COGS = (
     "cogs.configure",
     "cogs.recruit",
     "cogs.locutus_watch",
+    "cogs.selfrole",
 )
 
 
