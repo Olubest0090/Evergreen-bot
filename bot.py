@@ -58,6 +58,7 @@ INITIAL_COGS = (
     "cogs.recruit",
     "cogs.locutus_watch",
     "cogs.selfrole",
+    "cogs.timezone",
 )
 
 
