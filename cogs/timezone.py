@@ -54,19 +54,23 @@ class Timezone(commands.Cog):
         awake.sort(key=lambda pair: (pair[1].utcoffset(), pair[0].display_name.lower()))
         return awake, len(members) - len(stored)
 
+    async def _is_ia(self, member) -> bool:
+        ia_role = await database.get_guild_role(member.guild.id, "IA")
+        return ia_role is not None and member.get_role(int(ia_role)) is not None
+
     @group.command(name="set", description="Set your timezone")
     @app_commands.describe(place="Type your country or city, then pick from the list")
     async def set_timezone(self, interaction: discord.Interaction, place: str):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         known = {zone for _, _, zone in timezones.entries()}
         resolved = resolve_timezone(place) if place in known else None
         if resolved is None:
-            return await interaction.followup.send("❌ Pick a place from the list.", ephemeral=True)
+            return await interaction.followup.send("❌ Pick a place from the list.")
         try:
             await reminders_db.set_timezone(interaction.user.id, resolved.name)
         except Exception:
             log.exception("Could not save timezone")
-            return await interaction.followup.send("❌ I couldn't save that. Try again later.", ephemeral=True)
+            return await interaction.followup.send("❌ I couldn't save that. Try again later.")
 
         reminders = self.bot.get_cog("Reminders")
         if reminders is not None:
@@ -74,21 +78,23 @@ class Timezone(commands.Cog):
 
         local = datetime.now(dt_timezone.utc).astimezone(resolved.tz)
         await interaction.followup.send(
-            f"✅ Timezone set to **{resolved.name}**. Your time is **{local:%H:%M}**.", ephemeral=True
+            f"✅ Timezone set to **{resolved.name}**. Your time is **{local:%H:%M}**."
         )
 
     @set_timezone.autocomplete("place")
     async def place_autocomplete(self, interaction: discord.Interaction, current: str):
         return [app_commands.Choice(name=label, value=zone) for label, zone in timezones.search(current)]
 
-    @group.command(name="online", description="Who is in their waking hours right now")
+    @group.command(name="online", description="Who is in their waking hours right now (IA only)")
     async def online(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
         try:
+            if not await self._is_ia(interaction.user):
+                return await interaction.followup.send("❌ Only the IA role can use this.")
             awake, unset = await self._awake(interaction.guild.members)
         except Exception:
             log.exception("Could not read timezones")
-            return await interaction.followup.send("❌ I couldn't read timezones right now.", ephemeral=True)
+            return await interaction.followup.send("❌ I couldn't read timezones right now.")
 
         lines = [f"`{local:%H:%M}` {member.mention}" for member, local in awake]
         pages = list(chunks(lines, 4000, "\n")) or ["Nobody with a timezone set is in waking hours."]
@@ -96,15 +102,15 @@ class Timezone(commands.Cog):
             embed = discord.Embed(title=f"🕒 Awake now: {len(awake)}", description=page,
                                   color=discord.Color.dark_green())
             embed.set_footer(text=f"{FOOTER} • {unset} without a timezone • page {number}/{len(pages)}")
-            await interaction.followup.send(embed=embed, ephemeral=True)
+            await interaction.followup.send(embed=embed)
 
     @group.command(name="ping", description="Ping members who are in their waking hours (IA / Manage Server)")
     @app_commands.describe(message="What to tell them")
     async def ping(self, interaction: discord.Interaction, message: app_commands.Range[str, 1, 1500]):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer()
 
         async def reply(text: str):
-            await interaction.followup.send(text, ephemeral=True)
+            await interaction.followup.send(text)
 
         try:
             ia_role = await database.get_guild_role(interaction.guild_id, "IA")
