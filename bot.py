@@ -44,6 +44,7 @@ INITIAL_COGS = (
     "cogs.ai",
     "cogs.waradvisor",
     "cogs.simulate",
+    "cogs.warloot",
     "cogs.sphere",
     "cogs.reminders",
     "cogs.tickets",
