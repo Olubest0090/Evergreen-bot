@@ -296,6 +296,103 @@ class Audit(commands.Cog):
         await self._roster_reply(
             interaction, lambda members: activity_embeds(members, datetime.now(timezone.utc)))
 
+    # ---- /roster mmr and /roster units
+
+    async def _roster_data(self, interaction: discord.Interaction, alliance_id: int | None):
+        """Return (name, active, vacation), or None after telling the user why not."""
+        if not await self._allowed(interaction):
+            await self._deny(interaction)
+            return None
+        await interaction.response.defer()
+        try:
+            alliance_id = alliance_id or await self._alliance_for(interaction.guild_id)
+            if not alliance_id:
+                await interaction.followup.send(embed=embeds.error(
+                    "No Alliance Set", "Run `/audit configure` first or give an alliance ID."))
+                return None
+            return await self._load(alliance_id)
+        except (PWApiError, RuntimeError) as exc:
+            await interaction.followup.send(embed=embeds.error("Audit Failed", str(exc)[:500]))
+            return None
+
+    @roster_group.command(name="mmr", description="Check military buildings against an MMR")
+    @app_commands.describe(
+        mmr="Four digits: barracks, factory, hangar, drydock (default 0251)",
+        nation="One nation: name or ID (default: whole alliance)",
+        alliance_id="Another alliance ID (default: the audited alliance)",
+    )
+    async def mmr_check(self, interaction: discord.Interaction, mmr: str = "0251",
+                        nation: str | None = None, alliance_id: int | None = None):
+        if len(mmr) != 4 or any(c not in "0123456789" for c in mmr):
+            return await interaction.response.send_message(embed=embeds.error(
+                "Invalid MMR", "Enter four digits, such as `0251`."), ephemeral=True)
+        data = await self._roster_data(interaction, alliance_id)
+        if data is None:
+            return
+        name, active, vacation = data
+        buildings = ("barracks", "factory", "hangar", "drydock")
+
+        def shortfalls(n):
+            cities = n.get("cities") or []
+            out = []
+            for digit, building in zip(mmr, buildings):
+                need = int(digit) * len(cities)
+                have = sum(int(c.get(building) or 0) for c in cities)
+                if have < need:
+                    out.append(f"{checks.IMPROVEMENT_LABELS[building]} {have}/{need}")
+            return ", ".join(out)
+
+        if nation:
+            wanted = nation.strip().lower()
+            members = active + vacation
+            found = [n for n in members
+                     if wanted in (str(n.get("id")), str(n.get("nation_name")).lower())]
+            if not found:
+                found = [n for n in members if wanted in str(n.get("nation_name")).lower()]
+            if len(found) != 1:
+                return await interaction.followup.send(embed=embeds.error(
+                    "Nation Not Found",
+                    f"{len(found)} members of {name} match. Use the exact name or ID."))
+            n = found[0]
+            gaps = shortfalls(n)
+            units = " · ".join(f"{u.title()} {int(n.get(u) or 0):,}" for u in checks.UNIT_RULES)
+            note = "\nIn vacation mode." if n in vacation else ""
+            text = (f"{checks.nation_link(n)} ({len(n.get('cities') or [])} cities)\n"
+                    f"{units}\n\n{'Short: ' + gaps if gaps else 'Meets the MMR.'}{note}")
+            make = embeds.warning if gaps else embeds.success
+            return await interaction.followup.send(embed=make(f"MMR {mmr} Check", text))
+
+        lines = [f"{checks.nation_link(n)} (C{len(n.get('cities') or [])}) — {shortfalls(n)}"
+                 for n in active if shortfalls(n)]
+        for e in _paged(
+                f"Below MMR {mmr} — {name} ({len(lines)})",
+                f"{len(active)} members checked, {len(vacation)} in vacation mode skipped.",
+                lines, f"MMR {mmr} Met", f"All {len(active)} checked members of {name} meet it."):
+            await interaction.followup.send(embed=e)
+
+    @roster_group.command(name="units", description="Rank members by a military unit")
+    @app_commands.describe(unit="Which unit to rank",
+                           alliance_id="Another alliance ID (default: the audited alliance)")
+    @app_commands.choices(unit=[
+        app_commands.Choice(name="Soldiers", value="soldiers"),
+        app_commands.Choice(name="Tanks", value="tanks"),
+        app_commands.Choice(name="Aircraft", value="aircraft"),
+        app_commands.Choice(name="Ships", value="ships"),
+    ])
+    async def units(self, interaction: discord.Interaction, unit: app_commands.Choice[str],
+                    alliance_id: int | None = None):
+        data = await self._roster_data(interaction, alliance_id)
+        if data is None:
+            return
+        name, active, _ = data
+        ranked = sorted(active, key=lambda n: -int(n.get(unit.value) or 0))
+        lines = [f"**{i}.** {checks.nation_link(n)} (C{len(n.get('cities') or [])}) — "
+                 f"{int(n.get(unit.value) or 0):,}" for i, n in enumerate(ranked, 1)]
+        total = sum(int(n.get(unit.value) or 0) for n in active)
+        for e in _paged(f"{unit.name} — {name}", f"Total: **{total:,}**", lines,
+                        "No Members", "Nobody to rank.", make=embeds.info):
+            await interaction.followup.send(embed=e)
+
     # ---- daily loop
 
     @tasks.loop(minutes=5)
