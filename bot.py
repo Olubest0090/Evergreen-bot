@@ -60,6 +60,7 @@ INITIAL_COGS = (
     "cogs.locutus_watch",
     "cogs.selfrole",
     "cogs.timezone",
+    "cogs.mybank",
 )
 
 
