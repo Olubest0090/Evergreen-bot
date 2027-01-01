@@ -45,7 +45,7 @@ MAX_MESSAGE_LEN = 3500  # keeps the welcome embed under Discord's 4096 limit
 # and digits, so "Seed Bearer", "seedbearer" and "🌱 Seed-Bearer" all match.
 STAFF_ROLE_KEYS = {"everlord", "coordinator", "steward", "seedbearer"}
 # Roles pinged when a ticket opens (same as the Locutus welcome message).
-PING_ROLE_KEYS = {"everlord", "seedbearer"}
+PING_ROLE_KEYS = {"everlord", "steward"}
 
 DEFAULT_QUESTIONS = """Q1. Are you able to check Politics & War and Discord on a daily basis?
 
