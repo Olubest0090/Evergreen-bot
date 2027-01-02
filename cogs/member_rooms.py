@@ -7,13 +7,13 @@ Member rooms and activity check (built for the Evergreen MAIN server).
     is visible to the member, the bot, and the Coordinator role plus every
     role ranked above it. Safe to run again: it skips channels that already
     exist, moves a channel when a member's city count crosses into another
-    bracket, and deletes channels of nations that are no longer in the
+    bracket, and archives then deletes channels of nations that are no longer in the
     alliance.
 
 Automatic clean-up
-    Every 30 minutes the bot removes member channels whose nation left the
-    alliance, or whose owner left the Discord server. Leaving the Discord
-    server removes the channel immediately.
+    Every 30 minutes the bot archives (transcript → #archive-room) then removes
+    member channels whose nation left the alliance, or whose owner left the
+    Discord server. Leaving Discord also archives then deletes immediately.
 
 /activity check [days=5] [alliance_id]
     Pings every linked member who has not logged in to Politics & War for
@@ -28,6 +28,7 @@ import asyncio
 import os
 import re
 from datetime import datetime, timezone
+from io import BytesIO
 from typing import Optional
 
 import discord
@@ -160,6 +161,135 @@ async def find_discord_member(guild: discord.Guild, nation: dict):
 # --------------------------------------------------------------------------
 # Cog
 # --------------------------------------------------------------------------
+
+
+# --------------------------------------------------------------------------
+# Archive helpers (same style as recruit.py interview archive)
+# --------------------------------------------------------------------------
+
+async def _find_archive_room(guild: discord.Guild) -> discord.TextChannel | None:
+    for ch in guild.text_channels:
+        key = re.sub(r"[^a-z0-9]", "", ch.name.lower())
+        if key in ("archiveroom", "archive"):
+            return ch
+    return None
+
+
+def _resolve_mentions(content: str, guild: discord.Guild | None) -> str:
+    if not content or not guild:
+        return content or ""
+
+    def user_repl(m: re.Match) -> str:
+        uid = int(m.group(1))
+        member = guild.get_member(uid)
+        return f"@{member.display_name}" if member else f"@user:{uid}"
+
+    def role_repl(m: re.Match) -> str:
+        rid = int(m.group(1))
+        role = guild.get_role(rid)
+        return f"@{role.name}" if role else f"@role:{rid}"
+
+    def channel_repl(m: re.Match) -> str:
+        cid = int(m.group(1))
+        ch = guild.get_channel(cid)
+        return f"#{ch.name}" if ch else f"#channel:{cid}"
+
+    content = re.sub(r"<@!?(\d+)>", user_repl, content)
+    content = re.sub(r"<@&(\d+)>", role_repl, content)
+    content = re.sub(r"<#(\d+)>", channel_repl, content)
+    return content
+
+
+async def _build_transcript(channel: discord.TextChannel) -> tuple[str, list[discord.Attachment]]:
+    guild = channel.guild
+    lines = [
+        f"Transcript — #{channel.name}",
+        f"Channel ID: {channel.id}",
+        f"Created: {channel.created_at.strftime('%Y-%m-%d %H:%M UTC') if channel.created_at else 'unknown'}",
+        "─" * 50,
+        "",
+    ]
+    image_attachments: list[discord.Attachment] = []
+    messages = [m async for m in channel.history(limit=None, oldest_first=True)]
+    for msg in messages:
+        ts = msg.created_at.strftime("%Y-%m-%d %H:%M")
+        author = msg.author.display_name if msg.author else "Unknown"
+        content = _resolve_mentions(msg.content or "", guild)
+        file_notes = []
+        for a in msg.attachments:
+            is_image = (a.content_type or "").startswith("image/") or a.filename.lower().endswith(
+                (".png", ".jpg", ".jpeg", ".gif", ".webp")
+            )
+            if is_image:
+                image_attachments.append(a)
+                file_notes.append(f"[image: {a.filename}]")
+            else:
+                file_notes.append(f"[file: {a.filename}]")
+        if file_notes:
+            content = (content + " " + " ".join(file_notes)).strip()
+        if msg.embeds:
+            content = (content + f" [{len(msg.embeds)} embed(s)]").strip()
+        if not content.strip() and not msg.attachments and not msg.embeds:
+            content = "(no text / possibly deleted content)"
+        lines.append(f"[{ts}] {author}")
+        lines.append(content if content.strip() else "(no text)")
+        lines.append("")
+    lines.append("─" * 50)
+    lines.append(f"Total messages: {len(messages)}")
+    if image_attachments:
+        lines.append(f"Images attached to this archive: {len(image_attachments)}")
+    return "\n".join(lines), image_attachments
+
+
+async def _archive_then_delete(
+    channel: discord.TextChannel,
+    reason: str,
+    *,
+    header: str | None = None,
+) -> bool:
+    """
+    Save transcript (+ images) to #archive-room, then delete the channel.
+    Returns True if the channel was deleted.
+    """
+    guild = channel.guild
+    archive_room = await _find_archive_room(guild)
+    try:
+        transcript, images = await _build_transcript(channel)
+        if archive_room:
+            files: list[discord.File] = [
+                discord.File(BytesIO(transcript.encode("utf-8")), filename=f"member-{channel.name}-{channel.id}.txt")
+            ]
+            for i, att in enumerate(images[:8]):
+                try:
+                    img_bytes = await att.read()
+                    files.append(discord.File(BytesIO(img_bytes), filename=f"{i+1}_{att.filename}"))
+                except Exception as e:
+                    print(f"[member_rooms] could not re-upload {att.filename}: {e}")
+            await archive_room.send(
+                content=header
+                or (
+                    f"📁 **Member room archived**\n"
+                    f"Channel: `#{channel.name}`\n"
+                    f"Reason: {reason}"
+                ),
+                files=files,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        else:
+            print(f"[member_rooms] no #archive-room — deleting #{channel.name} without transcript")
+    except Exception as e:
+        print(f"[member_rooms] archive failed for #{channel.name}: {e}")
+
+    try:
+        await channel.delete(reason=reason)
+        return True
+    except discord.NotFound:
+        return True
+    except discord.HTTPException as e:
+        print(f"[member_rooms] could not delete #{channel.name}: {e}")
+        return False
+
+
 
 class MemberRooms(commands.Cog):
     def __init__(self, bot: commands.Bot):
@@ -359,13 +489,16 @@ class MemberRooms(commands.Cog):
             skipped_removal = True
         elif not dry_run:
             for ch in stale:
-                try:
-                    await ch.delete(reason="Member left the alliance")
+                ok = await _archive_then_delete(
+                    ch,
+                    "Member left the alliance",
+                    header=(
+                        f"📁 **Member room archived (left alliance)**\n"
+                        f"Channel: `#{ch.name}`"
+                    ),
+                )
+                if ok:
                     removed += 1
-                except discord.NotFound:
-                    removed += 1
-                except discord.HTTPException as e:
-                    print(f"[member_rooms] could not delete #{ch.name}: {e}")
                 await asyncio.sleep(0.8)
         else:
             removed = len(stale)
@@ -497,10 +630,15 @@ class MemberRooms(commands.Cog):
         for ch in list(member.guild.text_channels):
             parsed = parse_topic(ch.topic)
             if parsed and parsed[1] == member.id:
-                try:
-                    await ch.delete(reason="Member left the server")
-                except discord.HTTPException as e:
-                    print(f"[member_rooms] could not delete #{ch.name} after leave: {e}")
+                await _archive_then_delete(
+                    ch,
+                    "Member left the server",
+                    header=(
+                        f"📁 **Member room archived (left Discord)**\n"
+                        f"Member: {member} (`{member.id}`)\n"
+                        f"Channel: `#{ch.name}`"
+                    ),
+                )
 
     @tasks.loop(minutes=SWEEP_MINUTES)
     async def sweep_loop(self):
@@ -526,14 +664,17 @@ class MemberRooms(commands.Cog):
         deleted: set[int] = set()
 
         async def remove(channel: discord.TextChannel, reason: str) -> None:
-            try:
-                await channel.delete(reason=reason)
-            except discord.NotFound:
-                pass
-            except discord.HTTPException as e:
-                print(f"[member_rooms] sweep could not delete #{channel.name}: {e}")
-                return
-            deleted.add(channel.id)
+            ok = await _archive_then_delete(
+                channel,
+                reason,
+                header=(
+                    f"📁 **Member room archived**\n"
+                    f"Channel: `#{channel.name}`\n"
+                    f"Reason: {reason}"
+                ),
+            )
+            if ok:
+                deleted.add(channel.id)
             await asyncio.sleep(1)
 
         by_alliance: dict[int, list] = {}
