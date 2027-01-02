@@ -10,7 +10,10 @@ Recruitment: /accept applicant + auto role/unrole + VM room moves.
     - Evergreenite on milcom
     - Create/refresh member room under city category (same as /memberrooms)
     - Post alliance website + milcom invite in that room
-    - Delete interview ticket
+    - Save interview transcript to #archive-room then delete the ticket
+
+/archive [channel]
+    Staff only. Save a clean transcript of any channel to #archive-room, then delete it.
 
 Background sweep (every 30 min, shares spirit with member_rooms):
     - Members in alliance → ensure Sapling (or Bloom if they have it), city role, Evergreenite
@@ -22,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from io import BytesIO
 from typing import Optional
 
 import discord
@@ -120,6 +124,59 @@ async def resolve_alliance_id(guild: discord.Guild) -> int | None:
     return await shared_resolve_alliance_id(guild.id)
 
 
+async def _find_archive_room(guild: discord.Guild) -> discord.TextChannel | None:
+    """Find #archive-room (case / spacing tolerant)."""
+    for ch in guild.text_channels:
+        key = re.sub(r"[^a-z0-9]", "", ch.name.lower())
+        if key in ("archiveroom", "archive"):
+            return ch
+    return None
+
+
+async def _build_transcript(channel: discord.TextChannel) -> str:
+    """Fetch all messages and return a clean readable transcript."""
+    lines = [
+        f"Transcript — #{channel.name}",
+        f"Channel ID: {channel.id}",
+        f"Created: {channel.created_at.strftime('%Y-%m-%d %H:%M UTC') if channel.created_at else 'unknown'}",
+        "─" * 50,
+        "",
+    ]
+    messages = [m async for m in channel.history(limit=None, oldest_first=True)]
+    for msg in messages:
+        ts = msg.created_at.strftime("%Y-%m-%d %H:%M")
+        author = msg.author.display_name if msg.author else "Unknown"
+        content = msg.content or ""
+        if msg.attachments:
+            content += " " + " ".join(f"[file: {a.filename}]" for a in msg.attachments)
+        if msg.embeds:
+            content += f" [{len(msg.embeds)} embed(s)]"
+        lines.append(f"[{ts}] {author}")
+        lines.append(content.strip() if content.strip() else "(no text)")
+        lines.append("")
+    lines.append("─" * 50)
+    lines.append(f"Total messages: {len(messages)}")
+    return "\n".join(lines)
+
+
+async def _send_transcript(
+    archive_room: discord.TextChannel,
+    channel: discord.TextChannel,
+    transcript: str,
+    *,
+    header: str,
+    filename: str,
+) -> None:
+    data = BytesIO(transcript.encode("utf-8"))
+    file = discord.File(data, filename=filename)
+    await archive_room.send(
+        content=header,
+        file=file,
+        allowed_mentions=discord.AllowedMentions(users=True),
+    )
+
+
+
 class Recruit(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -135,7 +192,7 @@ class Recruit(commands.Cog):
 
     @app_commands.command(
         name="accept",
-        description="Accept an applicant: roles, member room, delete ticket",
+        description="Accept an applicant: roles, member room, archive transcript, delete ticket",
     )
     @app_commands.describe(
         applicant="Applicant to accept (defaults to ticket owner if run in a ticket)",
@@ -319,13 +376,33 @@ class Recruit(commands.Cog):
         else:
             notes.append("⚠️ Could not create member room")
 
-        # Delete ticket
+        # Archive transcript → #archive-room, then delete ticket
         if ticket_channel:
             try:
+                transcript = await _build_transcript(ticket_channel)
+                archive_room = await _find_archive_room(guild)
+                if archive_room:
+                    safe_name = re.sub(r"[^a-z0-9-]", "", target.display_name.lower())[:40] or str(target.id)
+                    await _send_transcript(
+                        archive_room,
+                        ticket_channel,
+                        transcript,
+                        header=(
+                            f"📁 **Interview archived**\n"
+                            f"Applicant: {target.mention} (`{target}`)\n"
+                            f"Accepted by: {interaction.user.mention}\n"
+                            f"Original channel: `#{ticket_channel.name}`"
+                        ),
+                        filename=f"interview-{safe_name}-{ticket_channel.id}.txt",
+                    )
+                    notes.append(f"✅ Transcript sent to {archive_room.mention}")
+                else:
+                    notes.append("⚠️ No #archive-room channel found — transcript not saved")
+
                 await ticket_channel.delete(reason=f"Accepted by {interaction.user}")
                 notes.append("✅ Interview ticket deleted")
             except discord.HTTPException as e:
-                notes.append(f"⚠️ Ticket delete: {e}")
+                notes.append(f"⚠️ Ticket archive/delete failed: {e}")
 
         await interaction.followup.send(
             embed=embeds.success(
@@ -585,6 +662,80 @@ class Recruit(commands.Cog):
                     await channel.edit(category=cat, reason="Left vacation mode")
                 except discord.HTTPException:
                     pass
+
+
+    # ------------------------------------------------------------------
+    # /archive
+    # ------------------------------------------------------------------
+
+    @app_commands.command(
+        name="archive",
+        description="Save a clean transcript of a channel to #archive-room, then delete it",
+    )
+    @app_commands.describe(channel="Channel to archive (defaults to the current channel)")
+    async def archive_cmd(
+        self,
+        interaction: discord.Interaction,
+        channel: Optional[discord.TextChannel] = None,
+    ):
+        if not await _is_staff(interaction):
+            return await interaction.response.send_message(
+                embed=embeds.error(
+                    "Permission denied",
+                    "Only **Steward**, registered **IA**, or Administrators can archive channels.",
+                ),
+                ephemeral=True,
+            )
+
+        await interaction.response.defer(thinking=True)
+        guild = interaction.guild
+        assert guild is not None
+
+        target_ch = channel or interaction.channel
+        if not isinstance(target_ch, discord.TextChannel):
+            return await interaction.followup.send(
+                embed=embeds.error("Invalid channel", "I can only archive text channels.")
+            )
+
+        archive_room = await _find_archive_room(guild)
+        if archive_room is None:
+            return await interaction.followup.send(
+                embed=embeds.error(
+                    "No archive room",
+                    "Create a text channel named **#archive-room** first.",
+                )
+            )
+
+        if target_ch.id == archive_room.id:
+            return await interaction.followup.send(
+                embed=embeds.error("Nope", "You cannot archive the archive-room itself.")
+            )
+
+        try:
+            transcript = await _build_transcript(target_ch)
+            await _send_transcript(
+                archive_room,
+                target_ch,
+                transcript,
+                header=(
+                    f"📁 **Channel archived**\n"
+                    f"Channel: `#{target_ch.name}`\n"
+                    f"Archived by: {interaction.user.mention}"
+                ),
+                filename=f"archive-{target_ch.name}-{target_ch.id}.txt",
+            )
+            await target_ch.delete(reason=f"Archived by {interaction.user}")
+            await interaction.followup.send(
+                embed=embeds.success(
+                    "Archived",
+                    f"Transcript saved to {archive_room.mention} and channel deleted.",
+                )
+            )
+        except discord.HTTPException as e:
+            await interaction.followup.send(
+                embed=embeds.error("Archive failed", str(e)[:300])
+            )
+
 
 
 async def setup(bot: commands.Bot):
