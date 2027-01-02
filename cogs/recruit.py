@@ -133,8 +133,46 @@ async def _find_archive_room(guild: discord.Guild) -> discord.TextChannel | None
     return None
 
 
-async def _build_transcript(channel: discord.TextChannel) -> str:
-    """Fetch all messages and return a clean readable transcript."""
+def _resolve_mentions(content: str, guild: discord.Guild | None) -> str:
+    """Turn <@id>, <@!id>, <@&id>, <#id> into readable names."""
+    if not content or not guild:
+        return content or ""
+
+    def user_repl(m: re.Match) -> str:
+        uid = int(m.group(1))
+        member = guild.get_member(uid)
+        if member:
+            return f"@{member.display_name}"
+        return f"@user:{uid}"
+
+    def role_repl(m: re.Match) -> str:
+        rid = int(m.group(1))
+        role = guild.get_role(rid)
+        if role:
+            return f"@{role.name}"
+        return f"@role:{rid}"
+
+    def channel_repl(m: re.Match) -> str:
+        cid = int(m.group(1))
+        ch = guild.get_channel(cid)
+        if ch:
+            return f"#{ch.name}"
+        return f"#channel:{cid}"
+
+    content = re.sub(r"<@!?(\d+)>", user_repl, content)
+    content = re.sub(r"<@&(\d+)>", role_repl, content)
+    content = re.sub(r"<#(\d+)>", channel_repl, content)
+    return content
+
+
+async def _build_transcript(
+    channel: discord.TextChannel,
+) -> tuple[str, list[discord.Attachment]]:
+    """
+    Fetch messages → clean readable transcript + list of image attachments to re-upload.
+    Returns (transcript_text, image_attachments).
+    """
+    guild = channel.guild
     lines = [
         f"Transcript — #{channel.name}",
         f"Channel ID: {channel.id}",
@@ -142,39 +180,89 @@ async def _build_transcript(channel: discord.TextChannel) -> str:
         "─" * 50,
         "",
     ]
+    image_attachments: list[discord.Attachment] = []
     messages = [m async for m in channel.history(limit=None, oldest_first=True)]
+
     for msg in messages:
         ts = msg.created_at.strftime("%Y-%m-%d %H:%M")
         author = msg.author.display_name if msg.author else "Unknown"
+
+        # Deleted / system notes
+        deleted_note = ""
+        if msg.type != discord.MessageType.default and msg.type != discord.MessageType.reply:
+            # skip pure system messages or mark them
+            pass
+
         content = msg.content or ""
-        if msg.attachments:
-            content += " " + " ".join(f"[file: {a.filename}]" for a in msg.attachments)
+        content = _resolve_mentions(content, guild)
+
+        # Attachments
+        file_notes = []
+        for a in msg.attachments:
+            is_image = (a.content_type or "").startswith("image/") or a.filename.lower().endswith(
+                (".png", ".jpg", ".jpeg", ".gif", ".webp")
+            )
+            if is_image:
+                image_attachments.append(a)
+                file_notes.append(f"[image: {a.filename}]")
+            else:
+                file_notes.append(f"[file: {a.filename}]")
+
+        if file_notes:
+            content = (content + " " + " ".join(file_notes)).strip()
+
         if msg.embeds:
-            content += f" [{len(msg.embeds)} embed(s)]"
+            content = (content + f" [{len(msg.embeds)} embed(s)]").strip()
+
+        # Mark empty messages that might have been cleared
+        if not content.strip() and not msg.attachments and not msg.embeds:
+            content = "(no text / possibly deleted content)"
+
         lines.append(f"[{ts}] {author}")
-        lines.append(content.strip() if content.strip() else "(no text)")
+        lines.append(content if content.strip() else "(no text)")
         lines.append("")
+
     lines.append("─" * 50)
     lines.append(f"Total messages: {len(messages)}")
-    return "\n".join(lines)
+    if image_attachments:
+        lines.append(f"Images attached to this archive: {len(image_attachments)}")
+    return "\n".join(lines), image_attachments
 
 
 async def _send_transcript(
     archive_room: discord.TextChannel,
     channel: discord.TextChannel,
     transcript: str,
+    image_attachments: list[discord.Attachment],
     *,
     header: str,
     filename: str,
 ) -> None:
+    """Send transcript .txt + re-upload images (up to 8 extra files)."""
+    files: list[discord.File] = []
+
+    # Main transcript
     data = BytesIO(transcript.encode("utf-8"))
-    file = discord.File(data, filename=filename)
+    files.append(discord.File(data, filename=filename))
+
+    # Re-upload images (Discord allows max 10 files per message)
+    for i, att in enumerate(image_attachments[:8]):
+        try:
+            img_bytes = await att.read()
+            files.append(
+                discord.File(
+                    BytesIO(img_bytes),
+                    filename=f"{i+1}_{att.filename}",
+                )
+            )
+        except Exception as e:
+            print(f"[archive] could not re-upload {att.filename}: {e}")
+
     await archive_room.send(
         content=header,
-        file=file,
+        files=files,
         allowed_mentions=discord.AllowedMentions(users=True),
     )
-
 
 
 class Recruit(commands.Cog):
@@ -379,7 +467,7 @@ class Recruit(commands.Cog):
         # Archive transcript → #archive-room, then delete ticket
         if ticket_channel:
             try:
-                transcript = await _build_transcript(ticket_channel)
+                transcript, images = await _build_transcript(ticket_channel)
                 archive_room = await _find_archive_room(guild)
                 if archive_room:
                     safe_name = re.sub(r"[^a-z0-9-]", "", target.display_name.lower())[:40] or str(target.id)
@@ -387,6 +475,7 @@ class Recruit(commands.Cog):
                         archive_room,
                         ticket_channel,
                         transcript,
+                        images,
                         header=(
                             f"📁 **Interview archived**\n"
                             f"Applicant: {target.mention} (`{target}`)\n"
@@ -712,11 +801,12 @@ class Recruit(commands.Cog):
             )
 
         try:
-            transcript = await _build_transcript(target_ch)
+            transcript, images = await _build_transcript(target_ch)
             await _send_transcript(
                 archive_room,
                 target_ch,
                 transcript,
+                images,
                 header=(
                     f"📁 **Channel archived**\n"
                     f"Channel: `#{target_ch.name}`\n"
